@@ -61,6 +61,11 @@ export interface CoreStatus {
   message: string;
 }
 
+export interface DefaultLists {
+  direct: string[];
+  proxy: string[];
+}
+
 export interface DelayResult {
   name: string;
   delay: number;
@@ -141,6 +146,14 @@ export const ProfilesService = {
 
 /** CoreService 内核生命周期与系统设置。 */
 export const CoreService = {
+  /** GetDefaultLists 返回内置默认名单（只读）：direct 国内直连、proxy 强制代理。 */
+  getDefaultLists(): Promise<DefaultLists> {
+    return call("CoreService.GetDefaultLists");
+  },
+  /** GetProxyForced 返回用户补充的强制代理名单（不含内置默认，内置见 GetDefaultLists）。 */
+  getProxyForced(): Promise<string[]> {
+    return call("CoreService.GetProxyForced");
+  },
   /** GetWhitelist 返回直连白名单（域名 / 通配符域名 / IP 段）。 */
   getWhitelist(): Promise<string[]> {
     return call("CoreService.GetWhitelist");
@@ -160,6 +173,14 @@ export const CoreService = {
   /** SetPort 设置混合代理端口（默认 7890）。 */
   setPort(port: number): Promise<void> {
     return call("CoreService.SetPort", port);
+  },
+  /**
+   * SetProxyForced 全量设置用户补充的强制代理名单并热应用。
+   * 生效范围 = 内置默认强制代理名单 + 本名单，优先级压在一切直连规则之上
+   * （把内置直连/cn 域名写进来即可翻转为走代理）。
+   */
+  setProxyForced(domains: string[]): Promise<void> {
+    return call("CoreService.SetProxyForced", domains);
   },
   /** SetSystemProxy 开关系统代理（networksetup 写入/清除）。 */
   setSystemProxy(on: boolean): Promise<void> {

@@ -96,7 +96,7 @@ kunpeng-clash/
 数据目录（运行时）：`~/Library/Application Support/KunpengClash/`
 - `profiles.yaml` 订阅元数据；`profiles/<id>.yaml` 订阅原文；`runtime.yaml` 最终生成的内核配置
 - `geoip.metadb` / `geosite.dat`（从 embed 释放）；`state.json` 内核状态/模式/端口/系统代理开关
-  记忆 + `whitelist`（直连白名单）+ `customProxies`（自定义节点）+ `routeRules`（分流规则，
+  记忆 + `whitelist`（直连白名单）+ `proxyForced`（强制代理名单，用户补充）+ `customProxies`（自定义节点）+ `routeRules`（分流规则，
   按订阅 ID 挂载，跟着配置走）+ `tun`（虚拟网卡开关）+ `agentDisabled/agentToken/agentPort`（智能体网关）
 - `agent.json`：智能体网关端点（运行期存在，见 §5 AgentService）
 - `tun/`（TUN 开启时创建）：特权内核 HomeDir——geoip/geosite 硬链接、runtime.yaml 镜像、
@@ -143,16 +143,24 @@ kunpeng-clash/
 - 自定义节点**不经过 IsInfoNode 过滤**（用户手动添加的都保留）；与订阅节点重名时自动加
   「-2/-3」后缀保证 mihomo 不因重名拒绝整份配置；无订阅时仅凭自定义节点也能生成配置。
 
-### CoreService 白名单语义（直连白名单）
+### CoreService 白名单与强制代理语义
 
 - `GetWhitelist()` / `SetWhitelist(domains)`：state.json `whitelist` 持久化。
   Set 全量替换：规范化（trim/去空/去重/小写，非法 CIDR 或带协议头路径报错，上限 200 条）→
   保存 → 重新生成 runtime.yaml → 内核运行时热应用 → StatusEvent。
-- 每项形态与转换（internal/configgen.WhitelistToRules）：
+- `GetProxyForced()` / `SetProxyForced(domains)`：用户补充的强制代理名单，state.json
+  `proxyForced` 持久化，流程同白名单。生效范围 = configgen.`DefaultProxyDomains`（内置默认）+ 本名单。
+- `GetDefaultLists()`：内置默认名单（只读）：`direct` 国内直连、`proxy` 强制代理，UI/智能体展示用。
+- 每项形态与转换（internal/configgen.WhitelistToRules / itemsToRules）：
   `example.com` → DOMAIN-SUFFIX（含子域）；`*.example.com`/`+.example.com` 等价上一条；
   `a.example.com`（≥2 个点）→ DOMAIN 精确；`1.2.3.0/24` → IP-CIDR,…,no-resolve。
-- rule 模式下白名单规则插入在私有/环回网段 4 条之后、`DOMAIN-SUFFIX,cn` 之前；
-  global/direct 模式不生效（全直连/全代理场景无意义）。
+- **内置默认名单（configgen，始终生效）**：`DefaultDirectDomains` 国内主流站点直连
+  （对齐 Clash / ClashX 自带国内直连规则，补齐 GEOSITE,cn 覆盖不到的部分）；
+  `DefaultProxyDomains` 境内无法直连的主流服务强制走代理。两者均为代码常量，不落盘、不可改。
+- **优先级（强代理 > 一切直连）**：强制代理规则（内置+用户）压在用户白名单、内置直连名单与
+  cn/geosite/geoip 兜底之上——把内置直连域名写进强制代理即可翻转为走代理；同一条目被强制代理
+  覆盖时直连块自动去重，不留永不命中的死规则。
+- rule 模式下插入顺序见 §6；global/direct 模式不生效（全直连/全代理场景无意义）。
 
 ### RulesService 语义（分流规则：域名 → 指定节点组，挂在订阅下）
 
@@ -175,8 +183,8 @@ kunpeng-clash/
   （订阅更新后改名/消失的条目自动失效）；整组节点失效则连组带规则跳过——绝不生成
   「规则引用不存在的代理」让 mihomo 拒绝整份配置；组名与固定组/节点名/其他组冲突时自动加
   `-2/-3` 后缀，域名规则跟随改名后的组名。
-- 规则插入位置：私有/环回网段 4 条直连之后、白名单与国内分流之前（对这些域名的定向是最高
-  优先级意图）；仅 rule 模式生效，与白名单语义一致。
+- 规则插入位置：私有/环回网段 4 条直连之后、强制代理名单之前（对这些域名的定向是最高
+  优先级意图；分流组与强制代理都走代理，冲突时仅节点组不同）；仅 rule 模式生效，与白名单语义一致。
 
 ### CoreService 语义
 
@@ -210,7 +218,7 @@ kunpeng-clash/
   `agentToken`（`kp_<hex>`）首启动生成、持久化。`MYGO_GENERATE` 环境下不启动（generate 期间不污染数据目录）。
 - **安全**：Host 必须是 localhost/127.0.0.1（防 DNS rebinding）；带 `Origin` 头一律拒绝（防网页 CSRF）；
   除 `/`、`/v1/ping`、`/v1/guide`、`/v1/skill` 外都需令牌（`Authorization: Bearer` / `X-Kunpeng-Token` / `?token=`）。
-- **四种通道，共用同一份工具注册表（43 个工具，agent_tools.go）**：
+- **四种通道，共用同一份工具注册表（48 个工具，agent_tools.go）**：
   - HTTP：`POST /v1/call/<tool>`（JSON 参数）、`GET /v1/tools`（含 JSON Schema）。
   - MCP Streamable HTTP：`POST /mcp`（JSON-RPC 2.0；initialize/ping/tools/list/tools/call、批量、通知 202）。
   - MCP stdio：`KunpengClash mcp [--data-dir X]`，桥接到运行中的网关（每条消息重读端点文件）。
@@ -270,7 +278,11 @@ rules:
   # （rule 模式）私有/环回网段 4 条直连在最前，其后依次：
   #   IP-CIDR,127.0.0.0/8 / 10.0.0.0/8 / 172.16.0.0/12 / 192.168.0.0/16 ,DIRECT,no-resolve
   #   <分流规则…（域名 → 指定节点组，优先级最高，见 §5 RulesService）>
+  #   <强制代理规则…（configgen.DefaultProxyDomains 内置 + 用户 proxyForced，
+  #     指向 🚀 节点选择，压在一切直连规则之上）>
   #   <白名单规则…（configgen.WhitelistToRules，用户可配）>
+  #   <内置国内直连规则…（configgen.DefaultDirectDomains，与白名单统一去重，
+  #     已被强制代理覆盖的条目跳过）>
   - DOMAIN-SUFFIX,cn,DIRECT
   - DOMAIN-KEYWORD,baidu,DIRECT
   - DOMAIN-KEYWORD,tencent,DIRECT

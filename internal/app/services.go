@@ -594,6 +594,7 @@ func (a *App) buildRuntime(activeID string) ([]byte, error) {
 		ExternalController: a.ctlAddr,
 		Secret:             a.state.Secret,
 		Whitelist:          a.state.Whitelist,
+		ProxyForced:        a.state.ProxyForced,
 		CustomProxies:      a.state.CustomProxies,
 		RouteGroups:        toConfigGroups(a.state.RouteRules[activeID]),
 	}
@@ -862,18 +863,55 @@ func (a *App) WhitelistGet() []string {
 // WhitelistSet 全量设置直连白名单：规范化（去空/去重/小写，上限 200 条）→
 // 持久化 → 重新生成 runtime.yaml → 内核运行时热应用 → 推送状态。
 func (a *App) WhitelistSet(domains []string) error {
+	return a.setDomainList("白名单", func(v []string) { a.state.Whitelist = v }, domains)
+}
+
+// ProxyForcedGet 返回用户补充的强制代理名单（不含内置默认）。
+func (a *App) ProxyForcedGet() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, len(a.state.ProxyForced))
+	copy(out, a.state.ProxyForced)
+	return out
+}
+
+// ProxyForcedSet 全量设置用户强制代理名单：规范化 → 持久化 → 热应用。
+// 生效范围 = 内置 DefaultProxyDomains + 本名单，压在一切直连规则之上。
+func (a *App) ProxyForcedSet(domains []string) error {
+	return a.setDomainList("强制代理名单", func(v []string) { a.state.ProxyForced = v }, domains)
+}
+
+// DefaultLists 内置默认名单（只读，UI/智能体展示用）。
+type DefaultLists struct {
+	Direct []string `json:"direct"` // 内置国内直连名单
+	Proxy  []string `json:"proxy"`  // 内置强制代理名单
+}
+
+// DefaultListsGet 返回内置默认名单的副本。
+func (a *App) DefaultListsGet() DefaultLists {
+	out := DefaultLists{
+		Direct: make([]string, len(configgen.DefaultDirectDomains)),
+		Proxy:  make([]string, len(configgen.DefaultProxyDomains)),
+	}
+	copy(out.Direct, configgen.DefaultDirectDomains)
+	copy(out.Proxy, configgen.DefaultProxyDomains)
+	return out
+}
+
+// setDomainList 域名名单的通用设置流程：规范化 → 加锁写状态 → 持久化 → 热应用 → 推送。
+func (a *App) setDomainList(what string, set func([]string), domains []string) error {
 	norm, err := configgen.NormalizeWhitelist(domains)
 	if err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.state.Whitelist = norm
+	set(norm)
 	a.mu.Unlock()
 	if err := a.saveState(); err != nil {
 		return fmt.Errorf("保存 state.json 失败: %w", err)
 	}
 	if err := a.hotApply(); err != nil {
-		return fmt.Errorf("白名单已保存，但热应用失败: %w", err)
+		return fmt.Errorf("%s已保存，但热应用失败: %w", what, err)
 	}
 	a.pushStatus("")
 	return nil

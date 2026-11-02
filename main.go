@@ -202,6 +202,21 @@ func (c CoreService) GetWhitelist() ([]string, error) { return c.app.Impl.Whitel
 // 每项支持：example.com（含全部子域）、*.example.com（等价上一项）、a.b.com（精确）、10.0.0.0/8（IP 段）。
 func (c CoreService) SetWhitelist(domains []string) error { return c.app.Impl.WhitelistSet(domains) }
 
+// GetProxyForced 返回用户补充的强制代理名单（不含内置默认，内置见 GetDefaultLists）。
+func (c CoreService) GetProxyForced() ([]string, error) { return c.app.Impl.ProxyForcedGet(), nil }
+
+// SetProxyForced 全量设置用户补充的强制代理名单并热应用。
+// 生效范围 = 内置默认强制代理名单 + 本名单，优先级压在一切直连规则之上
+// （把内置直连/cn 域名写进来即可翻转为走代理）。
+func (c CoreService) SetProxyForced(domains []string) error {
+	return c.app.Impl.ProxyForcedSet(domains)
+}
+
+// GetDefaultLists 返回内置默认名单（只读）：direct 国内直连、proxy 强制代理。
+func (c CoreService) GetDefaultLists() (app.DefaultLists, error) {
+	return c.app.Impl.DefaultListsGet(), nil
+}
+
 // ProxyService mihomo REST API 的类型化桥接。
 type ProxyService struct{ app *App }
 

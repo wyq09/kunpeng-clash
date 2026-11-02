@@ -43,7 +43,8 @@ type appState struct {
 	ActiveProfileID string                 `json:"activeProfileId"`
 	Secret          string                 `json:"secret"`
 	Tun             bool                   `json:"tun"`                      // 虚拟网卡（特权子进程模式）
-	Whitelist       []string               `json:"whitelist,omitempty"`      // 直连白名单（域名/通配/IP 段）
+	Whitelist       []string               `json:"whitelist,omitempty"`      // 直连白名单（用户补充，域名/通配/IP 段）
+	ProxyForced     []string               `json:"proxyForced,omitempty"`    // 强制代理名单（用户补充，压在一切直连规则之上）
 	CustomProxies   []map[string]any       `json:"customProxies,omitempty"`  // 自定义节点（分享链接导入）
 	RouteRules      map[string][]RouteRule `json:"routeRules,omitempty"`     // 分流规则，按订阅 ID 挂载（跟着配置走）
 	AgentDisabled   bool                   `json:"agentDisabled,omitempty"`  // 关闭智能体接入（默认开启）

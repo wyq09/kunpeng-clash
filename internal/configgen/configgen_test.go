@@ -105,11 +105,19 @@ func TestGenerateAndParse(t *testing.T) {
 	}
 }
 
-// TestRuleModeRules rule 模式必须包含 GEOSITE/GEOIP 兜底规则与选择组 MATCH。
+// TestRuleModeRules rule 模式必须包含 GEOSITE/GEOIP 兜底规则与选择组 MATCH，
+// 且完整序列 = 私有网段 4 条 → 强制代理（内置+用户）→ 直连（白名单+内置）→ cn 兜底。
 // （yaml.v3 会把含 emoji 的字符串写成 \UXXXX 转义——这是合法 YAML，
 // mihomo 能正常反序列化，因此断言走解析后的值而不是子串。）
 func TestRuleModeRules(t *testing.T) {
-	raw, err := Generate([]byte(sampleSubscription), Options{Mode: "rule", Secret: "s"})
+	const wl = "my-lan.example.org"
+	const pf = "corp.example.net"
+	raw, err := Generate([]byte(sampleSubscription), Options{
+		Mode:        "rule",
+		Secret:      "s",
+		Whitelist:   []string{wl},
+		ProxyForced: []string{pf},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,25 +127,91 @@ func TestRuleModeRules(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
-		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
-		"DOMAIN-SUFFIX,cn,DIRECT",
-		"DOMAIN-KEYWORD,baidu,DIRECT",
-		"DOMAIN-KEYWORD,tencent,DIRECT",
-		"GEOSITE,cn,DIRECT",
-		"GEOIP,CN,DIRECT,no-resolve",
-		"MATCH," + GroupSelect,
-	}
+	forced := mergedForcedItems([]string{pf})
+	base := RulesWithMode("rule")
+	want := make([]string, 0, len(base)+len(forced)+len(directRules([]string{wl}, forced)))
+	want = append(want, base[:privateCIDRCount]...)
+	want = append(want, itemsToRules(forced, GroupSelect)...)
+	want = append(want, directRules([]string{wl}, forced)...)
+	want = append(want, base[privateCIDRCount:]...)
 	if len(cfg.Rules) != len(want) {
-		t.Fatalf("规则数量不符: %v", cfg.Rules)
+		t.Fatalf("规则数量不符: got %d want %d\n%v", len(cfg.Rules), len(want), cfg.Rules)
 	}
 	for i, r := range want {
 		if cfg.Rules[i] != r {
 			t.Fatalf("规则[%d]=%q 期望 %q", i, cfg.Rules[i], r)
 		}
+	}
+}
+
+// TestBuiltinListsOrdering 内置名单的关键语义：
+// 强制代理（内置+用户）压在一切直连规则之上；同一域名冲突时去重不留死规则；
+// 私有网段与 cn/geosite/geoip 兜底保持原位。
+func TestBuiltinListsOrdering(t *testing.T) {
+	raw, err := Generate([]byte(sampleSubscription), Options{
+		Mode:        "rule",
+		Secret:      "s",
+		Whitelist:   []string{"openai.com"},   // 与内置强制代理默认名单冲突
+		ProxyForced: []string{"bilibili.com"}, // 与内置国内直连名单冲突
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	rules := cfg.Rules
+	idxOf := func(rule string) int {
+		for i, r := range rules {
+			if r == rule {
+				return i
+			}
+		}
+		return -1
+	}
+	if len(rules) == 0 || rules[0] != "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve" {
+		t.Fatalf("私有网段规则必须最前: %v", rules[:min(4, len(rules))])
+	}
+	// 内置强制代理生效，且压在 cn 兜底规则之前
+	openai := idxOf("DOMAIN-SUFFIX,openai.com," + GroupSelect)
+	if openai < 0 {
+		t.Fatalf("内置强制代理规则缺失: %v", rules)
+	}
+	cn := idxOf("DOMAIN-SUFFIX,cn,DIRECT")
+	if cn < 0 || openai > cn {
+		t.Fatalf("强制代理规则应在 cn 兜底之前: openai=%d cn=%d", openai, cn)
+	}
+	// 用户把内置直连域名写入强制代理：直连规则被去重，只保留代理规则
+	bili := idxOf("DOMAIN-SUFFIX,bilibili.com," + GroupSelect)
+	if bili < 0 {
+		t.Fatalf("用户补充的强制代理规则缺失")
+	}
+	if idxOf("DOMAIN-SUFFIX,bilibili.com,DIRECT") >= 0 {
+		t.Fatal("bilibili.com 已强制代理，不应残留 DIRECT 死规则")
+	}
+	// 用户把内置强制代理域名写进直连白名单：白名单条目被去重，代理规则优先
+	if idxOf("DOMAIN-SUFFIX,openai.com,DIRECT") >= 0 {
+		t.Fatal("openai.com 已强制代理，白名单不应残留 DIRECT 死规则")
+	}
+	// 内置直连名单生效（baidu.com 有 DOMAIN-KEYWORD 兜底，这里挑无关键词覆盖的域名验证）
+	if idxOf("DOMAIN-SUFFIX,zhihu.com,DIRECT") < 0 {
+		t.Fatal("内置国内直连名单规则缺失")
+	}
+}
+
+// TestDefaultListsSanity 内置名单自身必须能全部通过规范化（防止以后往里塞坏条目）。
+func TestDefaultListsSanity(t *testing.T) {
+	if _, err := NormalizeWhitelist(DefaultProxyDomains); err != nil {
+		t.Fatalf("内置强制代理名单含非法条目: %v", err)
+	}
+	if _, err := NormalizeWhitelist(DefaultDirectDomains); err != nil {
+		t.Fatalf("内置国内直连名单含非法条目: %v", err)
+	}
+	if len(DefaultProxyDomains) == 0 || len(DefaultDirectDomains) == 0 {
+		t.Fatal("内置名单不应为空")
 	}
 }
 
@@ -278,11 +352,15 @@ func TestGenerateWithWhitelist(t *testing.T) {
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+	}
+	want = append(want, itemsToRules(DefaultProxyDomains, GroupSelect)...)
+	want = append(want,
 		"DOMAIN-SUFFIX,example.com,DIRECT",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"DOMAIN,a.example.com,DIRECT",
-		"DOMAIN-SUFFIX,cn,DIRECT",
-	}
+	)
+	want = append(want, directRules(nil, DefaultProxyDomains)...)
+	want = append(want, "DOMAIN-SUFFIX,cn,DIRECT")
 	if len(cfg.Rules) < len(want) {
 		t.Fatalf("规则太少: %v", cfg.Rules)
 	}
@@ -521,7 +599,7 @@ func TestGenerateWithRouteGroups(t *testing.T) {
 	if len(cfg.ProxyGroups[2].Proxies) != 1 || cfg.ProxyGroups[2].Proxies[0] != "🇯🇵 日本 [B]:02" {
 		t.Fatalf("分流组节点过滤失败: %v", cfg.ProxyGroups[2].Proxies)
 	}
-	// 规则顺序：私有网段 4 条 → 分流规则 → 白名单 → 国内分流
+	// 规则顺序：私有网段 4 条 → 分流规则 → 强制代理（内置）→ 白名单 → 国内分流
 	want := []string{
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
@@ -530,9 +608,11 @@ func TestGenerateWithRouteGroups(t *testing.T) {
 		"DOMAIN-SUFFIX,chatgpt.com,AI 专线",
 		"DOMAIN-SUFFIX,claude.ai,AI 专线",
 		"IP-CIDR,10.0.0.0/8,AI 专线,no-resolve",
-		"DOMAIN-SUFFIX,cn.com,DIRECT",
-		"DOMAIN-SUFFIX,cn,DIRECT",
 	}
+	want = append(want, itemsToRules(DefaultProxyDomains, GroupSelect)...)
+	want = append(want, "DOMAIN-SUFFIX,cn.com,DIRECT")
+	want = append(want, directRules(nil, DefaultProxyDomains)...)
+	want = append(want, "DOMAIN-SUFFIX,cn,DIRECT")
 	if len(cfg.Rules) < len(want) {
 		t.Fatalf("规则太少: %v", cfg.Rules)
 	}

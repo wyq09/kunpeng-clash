@@ -27,6 +27,7 @@ const (
 	grpCore   = "连接与端口"
 	grpRoute  = "分流规则"
 	grpDirect = "直连白名单"
+	grpProxy  = "强制代理"
 	grpCustom = "自定义节点"
 )
 
@@ -576,9 +577,13 @@ func (a *App) buildAgentTools() *agentapi.Registry {
 	// ---------------- 直连白名单 ----------------
 	r.Add(agentapi.Tool{
 		Name: "get_direct_list", Title: "直连白名单", Group: grpDirect,
-		Desc: "不走代理、直接连接的域名/IP 段（规则模式生效）。",
+		Desc: "不走代理、直接连接的域名/IP 段（规则模式生效）。items 为用户补充，builtin 为内置国内直连名单（始终生效）。",
 		Handler: func(agentapi.Args) (any, error) {
-			return map[string]any{"items": a.WhitelistGet(), "effective": a.modeNote()}, nil
+			return map[string]any{
+				"items":     a.WhitelistGet(),
+				"builtin":   configgen.DefaultDirectDomains,
+				"effective": a.modeNote(),
+			}, nil
 		},
 	})
 	r.Add(agentapi.Tool{
@@ -635,6 +640,86 @@ func (a *App) buildAgentTools() *agentapi.Registry {
 				return nil, err
 			}
 			return map[string]any{"message": "已保存", "items": a.WhitelistGet()}, nil
+		},
+	})
+
+	// ---------------- 强制代理名单 ----------------
+	// 生效范围 = 内置默认（DefaultProxyDomains）+ 用户补充，压在一切直连规则之上。
+	r.Add(agentapi.Tool{
+		Name: "get_proxy_forced", Title: "强制代理名单", Group: grpProxy,
+		Desc: "必须走代理的域名（内置默认 + 用户补充）。即使命中直连规则也走代理。",
+		Handler: func(agentapi.Args) (any, error) {
+			return map[string]any{
+				"user":      a.ProxyForcedGet(),
+				"builtin":   configgen.DefaultProxyDomains,
+				"effective": a.modeNote(),
+			}, nil
+		},
+	})
+	r.Add(agentapi.Tool{
+		Name: "add_proxy_forced", Title: "加入强制代理", Group: grpProxy, Mutates: true,
+		Desc: "让这些域名必须走代理（即使被直连名单或国内规则命中，如把某国内域名翻转成走代理）。",
+		Params: []agentapi.Param{
+			{Name: "domains", Type: "array", Desc: "example.com / *.example.com / 1.2.3.0/24", Required: true},
+		},
+		Handler: func(x agentapi.Args) (any, error) {
+			list := append(a.ProxyForcedGet(), x.List("domains")...)
+			if err := a.ProxyForcedSet(list); err != nil {
+				return nil, err
+			}
+			return map[string]any{"message": "已加入强制代理", "user": a.ProxyForcedGet()}, nil
+		},
+	})
+	r.Add(agentapi.Tool{
+		Name: "remove_proxy_forced", Title: "移出强制代理", Group: grpProxy, Mutates: true,
+		Desc: "把域名从用户补充的强制代理名单移除（内置默认名单不可移除，可用「移出直连」语义变通）。",
+		Params: []agentapi.Param{
+			{Name: "domains", Type: "array", Desc: "要移除的条目", Required: true},
+		},
+		Handler: func(x agentapi.Args) (any, error) {
+			rm := map[string]bool{}
+			for _, d := range x.List("domains") {
+				rm[normDomain(d)] = true
+			}
+			keep := []string{}
+			removed := 0
+			for _, d := range a.ProxyForcedGet() {
+				if rm[normDomain(d)] {
+					removed++
+					continue
+				}
+				keep = append(keep, d)
+			}
+			if removed == 0 {
+				return nil, fmt.Errorf("强制代理名单里没有这些条目；现有：%s", strings.Join(a.ProxyForcedGet(), ", "))
+			}
+			if err := a.ProxyForcedSet(keep); err != nil {
+				return nil, err
+			}
+			return map[string]any{"message": fmt.Sprintf("已移除 %d 条", removed), "user": keep}, nil
+		},
+	})
+	r.Add(agentapi.Tool{
+		Name: "set_proxy_forced", Title: "整体替换强制代理名单", Group: grpProxy, Mutates: true,
+		Desc: "用新列表整体覆盖用户补充的强制代理名单（传空数组 = 只剩内置默认）。",
+		Params: []agentapi.Param{
+			{Name: "domains", Type: "array", Desc: "完整列表", Required: true},
+		},
+		Handler: func(x agentapi.Args) (any, error) {
+			if err := a.ProxyForcedSet(x.List("domains")); err != nil {
+				return nil, err
+			}
+			return map[string]any{"message": "已保存", "user": a.ProxyForcedGet()}, nil
+		},
+	})
+	r.Add(agentapi.Tool{
+		Name: "get_default_lists", Title: "内置默认名单", Group: grpDirect,
+		Desc: "应用自带的默认分流名单：direct 国内直连（含国内主流站点）、proxy 强制代理（含境外主流服务）。",
+		Handler: func(agentapi.Args) (any, error) {
+			return map[string]any{
+				"direct": configgen.DefaultDirectDomains,
+				"proxy":  configgen.DefaultProxyDomains,
+			}, nil
 		},
 	})
 
@@ -1778,6 +1863,16 @@ func itemMatches(item, host string) bool {
 	return host == d || strings.HasSuffix(host, "."+d)
 }
 
+// anyMatches 判断清单里是否有条目命中 host。
+func anyMatches(list []string, host string) bool {
+	for _, d := range list {
+		if itemMatches(d, host) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) agentWhichRoute(domain string) (any, error) {
 	host := hostOf(domain)
 	if host == "" {
@@ -1808,9 +1903,23 @@ func (a *App) agentWhichRoute(domain string) (any, error) {
 			}
 		}
 		if route == "" {
-			for _, d := range a.WhitelistGet() {
+			// 强制代理（内置 + 用户补充）压在一切直连规则之上。
+			for _, d := range append(append([]string{}, configgen.DefaultProxyDomains...), a.ProxyForcedGet()...) {
 				if itemMatches(d, host) {
-					route = fmt.Sprintf("命中直连白名单（%s）：直连", d)
+					route = fmt.Sprintf("命中强制代理名单（%s）：走 %s", d, configgen.GroupSelect)
+					break
+				}
+			}
+		}
+		if route == "" {
+			// 直连：用户白名单优先，其次内置国内直连名单。
+			for _, d := range append(append([]string{}, a.WhitelistGet()...), configgen.DefaultDirectDomains...) {
+				if itemMatches(d, host) {
+					src := "直连白名单"
+					if !anyMatches(a.WhitelistGet(), host) {
+						src = "内置国内直连名单"
+					}
+					route = fmt.Sprintf("命中%s（%s）：直连", src, d)
 					break
 				}
 			}

@@ -187,17 +187,21 @@ func TestSmokeV2Whitelist(t *testing.T) {
 		t.Fatalf("WhitelistGet = %v", got)
 	}
 
-	// runtime.yaml：白名单规则在私有网段 4 条之后、DOMAIN-SUFFIX,cn 之前
+	// runtime.yaml 顺序：私有网段 4 条 → 强制代理（内置）→ 白名单 → 内置直连 → cn
 	rules := readRuntimeRules(t, a)
 	wantPrefix := []string{
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+	}
+	wantPrefix = append(wantPrefix, configgen.ForcedProxyRules(nil)...)
+	wantPrefix = append(wantPrefix,
 		"DOMAIN-SUFFIX,example.com,DIRECT", // *.example.com 展开去重后为一条
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-		"DOMAIN-SUFFIX,cn,DIRECT",
-	}
+	)
+	wantPrefix = append(wantPrefix, configgen.BuiltinDirectRules()...)
+	wantPrefix = append(wantPrefix, "DOMAIN-SUFFIX,cn,DIRECT")
 	if len(rules) < len(wantPrefix) {
 		t.Fatalf("规则数不足: %v", rules)
 	}
@@ -222,13 +226,40 @@ func TestSmokeV2Whitelist(t *testing.T) {
 		t.Fatalf("state.json 未持久化 whitelist: %s", data)
 	}
 
-	// 清空白名单 → 规则恢复
+	// 清空白名单 → 白名单规则消失
 	if err := a.WhitelistSet(nil); err != nil {
 		t.Fatalf("清空白名单: %v", err)
 	}
 	rules = readRuntimeRules(t, a)
-	if rules[4] != "DOMAIN-SUFFIX,cn,DIRECT" {
-		t.Fatalf("清空后白名单规则应消失: %v", rules[:6])
+	for _, r := range rules {
+		if r == "DOMAIN-SUFFIX,example.com,DIRECT" {
+			t.Fatalf("清空后白名单规则应消失: %v", rules)
+		}
+	}
+
+	// 强制代理名单：生效且位于内置直连之前（压在一切直连规则之上）
+	if err := a.ProxyForcedSet([]string{"corp.example.net"}); err != nil {
+		t.Fatalf("ProxyForcedSet: %v", err)
+	}
+	rules = readRuntimeRules(t, a)
+	forcedIdx, directIdx := -1, -1
+	for i, r := range rules {
+		if r == "DOMAIN,corp.example.net,"+configgen.GroupSelect { // 多级域名 → 精确匹配
+			forcedIdx = i
+		}
+		if r == "DOMAIN-SUFFIX,zhihu.com,DIRECT" {
+			directIdx = i
+		}
+	}
+	if forcedIdx < 0 || directIdx < 0 || forcedIdx > directIdx {
+		t.Fatalf("强制代理规则应在直连名单之前: forced=%d direct=%d", forcedIdx, directIdx)
+	}
+	data, err = os.ReadFile(a.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"proxyForced"`) {
+		t.Fatalf("state.json 未持久化 proxyForced: %s", data)
 	}
 }
 
@@ -478,7 +509,7 @@ func TestSmokeV2RouteRules(t *testing.T) {
 		t.Fatalf("规范化结果不符: %+v", saved[0])
 	}
 
-	// runtime.yaml：分流规则在私有网段 4 条之后、国内直连之前；组只含存在的节点
+	// runtime.yaml：分流规则在私有网段 4 条之后、强制代理与国内直连之前；组只含存在的节点
 	rulesYAML := readRuntimeRules(t, a)
 	wantPrefix := []string{
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
@@ -488,8 +519,10 @@ func TestSmokeV2RouteRules(t *testing.T) {
 		"DOMAIN-SUFFIX,chatgpt.com,AI 专线",
 		"DOMAIN-SUFFIX,claude.ai,AI 专线",
 		"IP-CIDR,10.0.0.0/8,AI 专线,no-resolve",
-		"DOMAIN-SUFFIX,cn,DIRECT",
 	}
+	wantPrefix = append(wantPrefix, configgen.ForcedProxyRules(nil)...)
+	wantPrefix = append(wantPrefix, configgen.BuiltinDirectRules()...)
+	wantPrefix = append(wantPrefix, "DOMAIN-SUFFIX,cn,DIRECT")
 	for i, w := range wantPrefix {
 		if rulesYAML[i] != w {
 			t.Fatalf("runtime 规则[%d] = %q 期望 %q", i, rulesYAML[i], w)
@@ -530,8 +563,10 @@ func TestSmokeV2RouteRules(t *testing.T) {
 		t.Fatalf("清空规则: %v", err)
 	}
 	rulesYAML = readRuntimeRules(t, a)
-	if rulesYAML[4] != "DOMAIN-SUFFIX,cn,DIRECT" {
-		t.Fatalf("清空后分流规则应消失: %v", rulesYAML[:6])
+	for _, r := range rulesYAML {
+		if strings.HasSuffix(r, ",AI 专线") {
+			t.Fatalf("清空后分流规则应消失: %v", rulesYAML[:6])
+		}
 	}
 
 	// 删除订阅时连带着清除挂载的规则

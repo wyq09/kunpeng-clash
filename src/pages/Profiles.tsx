@@ -6,6 +6,7 @@ import { ConfirmButton, Modal, Switch } from "../components/ui";
 import { RouteRulesModal } from "../components/RouteRulesModal";
 import {
   IconCheck,
+  IconChevronDown,
   IconImport,
   IconPencil,
   IconPlus,
@@ -16,6 +17,7 @@ import {
   IconShield,
   IconSort,
   IconTrash,
+  IconZap,
 } from "../components/Icons";
 import { useToast } from "../components/Toast";
 import { classifyLink, decodeQrFromFile } from "../qr";
@@ -83,6 +85,15 @@ export default function Profiles() {
   const [wlInput, setWlInput] = useState("");
   const [wlSaving, setWlSaving] = useState(false);
 
+  // ---- 强制代理（用户补充） ----
+  const [proxyForced, setProxyForced] = useState<string[]>([]);
+  const [pfInput, setPfInput] = useState("");
+  const [pfSaving, setPfSaving] = useState(false);
+
+  // ---- 内置默认名单（只读展示） ----
+  const [defaultLists, setDefaultLists] = useState<{ direct: string[]; proxy: string[] } | null>(null);
+  const [showBuiltin, setShowBuiltin] = useState<"direct" | "proxy" | null>(null);
+
   const refresh = useCallback(async () => {
     try {
       setProfiles(await api.listProfiles());
@@ -109,6 +120,18 @@ export default function Profiles() {
       .then(setWhitelist)
       .catch((e) => showToast(`加载白名单失败：${e instanceof Error ? e.message : String(e)}`, "error"))
       .finally(() => setWlLoaded(true));
+    api
+      .getProxyForced()
+      .then(setProxyForced)
+      .catch(() => {
+        /* 列表加载失败不打断页面 */
+      });
+    api
+      .getDefaultLists()
+      .then(setDefaultLists)
+      .catch(() => {
+        /* 列表加载失败不打断页面 */
+      });
   }, [refresh, refreshNodes, showToast]);
 
   const displayed = sorted ? [...profiles].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN")) : profiles;
@@ -333,28 +356,42 @@ export default function Profiles() {
     }
   };
 
-  /* ---------------- 直连白名单 ---------------- */
+  /* ---------------- 直连白名单 / 强制代理 ---------------- */
+
+  /** 名单通用保存：写入后端 → 本地同步；失败回读保持与后端一致。 */
+  const saveDomainList = useCallback(
+    async (
+      save: (next: string[]) => Promise<void>,
+      reload: () => Promise<string[]>,
+      apply: (items: string[]) => void,
+      next: string[],
+    ) => {
+      try {
+        await save(next);
+        apply(next);
+        showToast("已生效，网络规则已更新", "success");
+      } catch (e) {
+        showToast(`保存失败：${e instanceof Error ? e.message : String(e)}`, "error");
+        try {
+          apply(await reload());
+        } catch {
+          /* 忽略 */
+        }
+      }
+    },
+    [showToast],
+  );
 
   const saveWhitelist = useCallback(
     async (next: string[]) => {
       setWlSaving(true);
       try {
-        await api.setWhitelist(next);
-        setWhitelist(next);
-        showToast("已生效，网络规则已更新", "success");
-      } catch (e) {
-        showToast(`保存失败：${e instanceof Error ? e.message : String(e)}`, "error");
-        // 回读，保持与后端一致
-        try {
-          setWhitelist(await api.getWhitelist());
-        } catch {
-          /* 忽略 */
-        }
+        await saveDomainList(api.setWhitelist, api.getWhitelist, setWhitelist, next);
       } finally {
         setWlSaving(false);
       }
     },
-    [showToast],
+    [saveDomainList],
   );
 
   const addWhitelist = () => {
@@ -370,6 +407,33 @@ export default function Profiles() {
     }
     setWlInput("");
     void saveWhitelist([...whitelist, v]);
+  };
+
+  const saveProxyForced = useCallback(
+    async (next: string[]) => {
+      setPfSaving(true);
+      try {
+        await saveDomainList(api.setProxyForced, api.getProxyForced, setProxyForced, next);
+      } finally {
+        setPfSaving(false);
+      }
+    },
+    [saveDomainList],
+  );
+
+  const addProxyForced = () => {
+    const v = pfInput.trim();
+    if (!v) return;
+    if (proxyForced.some((x) => x.toLowerCase() === v.toLowerCase())) {
+      showToast("已存在相同条目", "info");
+      return;
+    }
+    if (proxyForced.length >= WHITELIST_LIMIT) {
+      showToast(`名单最多 ${WHITELIST_LIMIT} 条`, "error");
+      return;
+    }
+    setPfInput("");
+    void saveProxyForced([...proxyForced, v]);
   };
 
   return (
@@ -569,11 +633,14 @@ export default function Profiles() {
             {whitelist.length} / {WHITELIST_LIMIT}
           </span>
         </div>
-        <div className="cfg-subtitle">名单里的网址不走加速，始终直接连接。支持 example.com、*.example.com、1.2.3.0/24</div>
+        <div className="cfg-subtitle">
+          名单里的网址不走加速，始终直接连接。国内主流站点（B 站、淘宝、抖音、网易等）已默认直连，无需手动添加。
+          支持 example.com、*.example.com、1.2.3.0/24
+        </div>
         <div className="card" style={{ padding: "6px 20px" }}>
           {whitelist.length === 0 ? (
             <div className="dim" style={{ padding: "18px 0", textAlign: "center" }}>
-              白名单为空。在下方输入域名或 IP 段添加，例如 example.com。
+              白名单为空。内置名单之外的国内站点才需要在这里补充。
             </div>
           ) : (
             <div className="cfg-list">
@@ -607,6 +674,75 @@ export default function Profiles() {
               添加
             </button>
           </div>
+          {defaultLists && defaultLists.direct.length > 0 && (
+            <BuiltinListDisclosure
+              title="内置国内直连名单"
+              items={defaultLists.direct}
+              expanded={showBuiltin === "direct"}
+              onToggle={() => setShowBuiltin(showBuiltin === "direct" ? null : "direct")}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* ---------------- 强制代理 ---------------- */}
+      <div className="cfg-section" style={{ marginTop: 24 }}>
+        <div className="cfg-section-head">
+          <IconZap size={18} />
+          <span className="cfg-section-title">强制代理</span>
+          <span className="pill">
+            {proxyForced.length} / {WHITELIST_LIMIT}
+          </span>
+        </div>
+        <div className="cfg-subtitle">
+          名单里的网址必须走加速，即使命中直连规则。境外主流服务（OpenAI、Google、GitHub、Telegram
+          等）已默认强制代理，把国内域名写进来即可翻转它走代理。
+        </div>
+        <div className="card" style={{ padding: "6px 20px" }}>
+          {proxyForced.length === 0 ? (
+            <div className="dim" style={{ padding: "18px 0", textAlign: "center" }}>
+              名单为空。内置名单之外的域名才需要在这里补充。
+            </div>
+          ) : (
+            <div className="cfg-list">
+              {proxyForced.map((item) => (
+                <div key={item} className="cfg-row">
+                  <span className="cfg-row-text" title={item}>
+                    {item}
+                  </span>
+                  <ConfirmButton
+                    className="row-btn"
+                    confirmText="确认?"
+                    onConfirm={() => saveProxyForced(proxyForced.filter((x) => x !== item))}
+                    disabled={pfSaving}
+                  >
+                    <IconTrash size={15} />
+                  </ConfirmButton>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="wl-add-row">
+            <input
+              style={{ flex: 1 }}
+              placeholder="输入域名或 IP 段，如 example.com / 1.2.3.0/24"
+              value={pfInput}
+              maxLength={200}
+              onChange={(e) => setPfInput(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addProxyForced()}
+            />
+            <button className="btn primary" onClick={addProxyForced} disabled={pfSaving}>
+              添加
+            </button>
+          </div>
+          {defaultLists && defaultLists.proxy.length > 0 && (
+            <BuiltinListDisclosure
+              title="内置强制代理名单"
+              items={defaultLists.proxy}
+              expanded={showBuiltin === "proxy"}
+              onToggle={() => setShowBuiltin(showBuiltin === "proxy" ? null : "proxy")}
+            />
+          )}
         </div>
       </div>
 
@@ -743,6 +879,56 @@ export default function Profiles() {
       </Modal>
 
       <RouteRulesModal profile={rulesProfile} onClose={() => setRulesProfile(null)} />
+    </div>
+  );
+}
+
+/** 内置名单的折叠展示（只读，收起时只占一行）。 */
+function BuiltinListDisclosure(props: {
+  title: string;
+  items: string[];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div style={{ borderTop: "1px solid var(--border)", padding: "10px 0 14px" }}>
+      <button
+        onClick={props.onToggle}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          background: "none",
+          border: "none",
+          padding: 0,
+          color: "var(--accent)",
+          cursor: "pointer",
+          fontSize: 12,
+        }}
+      >
+        <IconChevronDown
+          size={13}
+          style={{ transform: props.expanded ? "none" : "rotate(-90deg)", transition: "transform .15s" }}
+        />
+        {props.title} · {props.items.length} 条（始终生效）
+      </button>
+      {props.expanded && (
+        <div
+          style={{
+            marginTop: 10,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))",
+            gap: "3px 18px",
+            fontSize: 12,
+            opacity: 0.72,
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          }}
+        >
+          {props.items.map((d) => (
+            <span key={d}>{d}</span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

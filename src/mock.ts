@@ -106,6 +106,20 @@ const GROUP_SEEDS: { name: string; icon: string; type: "Selector" | "URLTest"; n
   { name: "国内媒体", icon: "国", type: "Selector", now: "DIRECT" },
 ];
 
+/* ---------------- 内置默认名单（浏览器调试用示例，真身在后端 configgen） ---------------- */
+
+const MOCK_BUILTIN_DIRECT = [
+  "bilibili.com", "bilivideo.com", "douyin.com", "163.com", "taobao.com",
+  "tmall.com", "jd.com", "aliyun.com", "qq.com", "zhihu.com", "weibo.com",
+  "xiaohongshu.com", "douban.com", "mihoyo.com", "gitee.com", "deepseek.com",
+];
+
+const MOCK_BUILTIN_PROXY = [
+  "openai.com", "chatgpt.com", "claude.ai", "anthropic.com", "google.com",
+  "youtube.com", "github.com", "telegram.org", "discord.com", "twitter.com",
+  "x.com", "facebook.com", "instagram.com", "wikipedia.org", "reddit.com",
+];
+
 /* ---------------- 订阅 ---------------- */
 
 const MOCK_PROFILES: Profile[] = [
@@ -609,6 +623,23 @@ class MockEngine {
   async setWhitelist(domains: string[]) {
     await delay(250);
     this.whitelist = domains.map((d) => d.trim()).filter(Boolean);
+  }
+
+  proxyForced: string[] = [];
+
+  async getProxyForced(): Promise<string[]> {
+    await delay(80);
+    return [...this.proxyForced];
+  }
+
+  async setProxyForced(domains: string[]) {
+    await delay(250);
+    this.proxyForced = domains.map((d) => d.trim()).filter(Boolean);
+  }
+
+  async getDefaultLists(): Promise<{ direct: string[]; proxy: string[] }> {
+    await delay(60);
+    return { direct: [...MOCK_BUILTIN_DIRECT], proxy: [...MOCK_BUILTIN_PROXY] };
   }
 
   async currentProfile(): Promise<Profile> {

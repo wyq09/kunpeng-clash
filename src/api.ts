@@ -158,6 +158,20 @@ export const api = {
     if (isMock) return mockEngine.setWhitelist(domains);
     return CoreService.setWhitelist(domains);
   },
+  /** 用户补充的强制代理名单（不含内置默认）。 */
+  getProxyForced(): Promise<string[]> {
+    if (isMock) return mockEngine.getProxyForced();
+    return CoreService.getProxyForced();
+  },
+  setProxyForced(domains: string[]): Promise<void> {
+    if (isMock) return mockEngine.setProxyForced(domains);
+    return CoreService.setProxyForced(domains);
+  },
+  /** 内置默认名单（只读）：direct 国内直连、proxy 强制代理。 */
+  getDefaultLists(): Promise<{ direct: string[]; proxy: string[] }> {
+    if (isMock) return mockEngine.getDefaultLists();
+    return CoreService.getDefaultLists();
+  },
 
   // ---- 代理 ----
   /** 返回全部代理（含组），并把「组」单独抽出（已过滤 GLOBAL、已排序）。 */

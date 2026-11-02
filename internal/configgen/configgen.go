@@ -39,6 +39,81 @@ var DefaultBypassDomains = []string{
 	"172.16.0.0/12", "*.local", "*.cn", "*.lan",
 }
 
+// DefaultProxyDomains 内置强制代理名单（DESIGN.md §6）。境内无法直连的主流服务，
+// 默认必须走代理——压在一切直连规则（含用户白名单与内置直连名单）之上，
+// 用户无需再手动逐个补「必须走代理」的域名。
+// 条目形态同白名单；此处均为 1 个点的裸域名，按 DOMAIN-SUFFIX（含全部子域）匹配。
+var DefaultProxyDomains = []string{
+	// AI
+	"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+	"anthropic.com", "claude.ai", "perplexity.ai", "grok.com", "x.ai",
+	"huggingface.co",
+	// Google / YouTube
+	"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+	"googlevideo.com", "youtube.com", "ytimg.com", "ggpht.com", "gmail.com",
+	// 社交
+	"facebook.com", "fbcdn.net", "instagram.com", "cdninstagram.com", "whatsapp.com",
+	"twitter.com", "x.com", "twimg.com", "t.co",
+	"telegram.org", "t.me", "cdn-telegram.org",
+	"discord.com", "discord.gg", "discordapp.com", "discordapp.net",
+	"reddit.com", "redd.it", "redditstatic.com", "redditmedia.com",
+	"linkedin.com", "licdn.com", "tiktok.com",
+	// 开发
+	"github.com", "githubusercontent.com", "githubassets.com", "github.io",
+	"ghcr.io", "docker.com", "docker.io", "gcr.io", "jsdelivr.net",
+	// 媒体与资料
+	"netflix.com", "nflxvideo.net", "spotify.com", "twitch.tv",
+	"pixiv.net", "pximg.net", "archive.org",
+	"wikipedia.org", "wikimedia.org", "notion.so",
+}
+
+// DefaultDirectDomains 内置国内直连名单（DESIGN.md §6）。主流国内站点的域名后缀，
+// 默认直连不走代理——对齐 Clash / ClashX 自带的国内直连规则，补齐 GEOSITE,cn
+// 覆盖不到或旧版 geodata 缺漏的部分。始终生效；用户把这些域名加入强制代理名单
+// 即可翻转（强制代理规则优先级更高）。.cn 域名已由 DOMAIN-SUFFIX,cn 覆盖，不重复收录。
+var DefaultDirectDomains = []string{
+	// B 站
+	"bilibili.com", "bilivideo.com", "biliapi.com", "biliapi.net",
+	"hdslb.com", "biligame.com",
+	// 字节系
+	"douyin.com", "toutiao.com", "bytedance.com", "pstatp.com", "ixigua.com",
+	// 网易系
+	"163.com", "126.net", "netease.com", "kugou.com",
+	// 阿里系
+	"taobao.com", "tmall.com", "alibaba.com", "aliyun.com", "alipay.com",
+	"alicdn.com", "alipan.com", "aliyundrive.com",
+	// 腾讯系（DOMAIN-KEYWORD,tencent 之外的后缀域）
+	"qq.com", "qcloud.com", "myqcloud.com", "gtimg.com",
+	// 社区与社交
+	"zhihu.com", "zhimg.com", "weibo.com", "weibocdn.com",
+	"douban.com", "doubanio.com", "xiaohongshu.com", "xhscdn.com",
+	// 门户与搜索
+	"sohu.com", "sogou.com", "ifeng.com", "sina.com",
+	// 百度（DOMAIN-KEYWORD,baidu 之外的静态域）
+	"bdstatic.com", "bdimg.com", "bcebos.com",
+	// 电商
+	"jd.com", "360buyimg.com", "pinduoduo.com", "yangkeduo.com",
+	"suning.com", "dangdang.com",
+	// 视频/直播/音乐
+	"youku.com", "iqiyi.com", "mgtv.com", "kuaishou.com",
+	// 硬件厂商
+	"xiaomi.com", "mi.com", "miui.com", "miwifi.com",
+	"huawei.com", "hicloud.com", "vmall.com", "honor.com", "oppo.com", "vivo.com",
+	// 游戏
+	"mihoyo.com", "yuanshen.com",
+	// 本地生活与出行
+	"meituan.com", "meituan.net", "dianping.com", "ele.me",
+	"didi.com", "didiglobal.com", "ctrip.com", "qunar.com", "amap.com", "autonavi.com",
+	// 办公协同
+	"dingtalk.com",
+	// 开发者社区
+	"gitee.com", "csdn.net", "cnblogs.com", "segmentfault.com",
+	"jianshu.com", "oschina.net", "coding.net",
+	// 国内 AI 与工具
+	"deepseek.com", "xunlei.com", "kuaidi100.com", "xueqiu.com", "eastmoney.com",
+	"58.com",
+}
+
 // RouteGroup 一条分流规则：Domains 里的域名/IP 段强制经由 Nodes 中的节点访问。
 // Auto=true 生成 url-test 组（组内自动选最快），false 生成 select 组（手动挑）。
 type RouteGroup struct {
@@ -56,7 +131,8 @@ type Options struct {
 	Secret             string           // external-controller 密钥
 	IPv6               bool             // 默认 false
 	Tun                bool             // 虚拟网卡（TUN 特权子进程模式置 true）
-	Whitelist          []string         // 直连白名单（规则模式插入在私有网段之后）
+	Whitelist          []string         // 直连白名单（用户补充，规则模式生效）
+	ProxyForced        []string         // 强制代理名单（用户补充，与 DefaultProxyDomains 合并，压在一切直连规则之上）
 	CustomProxies      []map[string]any // 自定义节点（追加到订阅节点之后并入策略组）
 	RouteGroups        []RouteGroup     // 分流规则（域名 → 指定节点组，仅规则模式生效）
 }
@@ -151,23 +227,87 @@ func NewDefault(opt Options) *RuntimeConfig {
 		// 模板其余字段沿用：mixed 栈、DNS 劫持 any:53、自动路由与接口探测。
 		TUN: tunCfg{Enable: opt.Tun, Stack: "mixed", DNSHijack: []string{"any:53"}, AutoRoute: true, AutoDetectInterface: true},
 	}
-	cfg.Rules = insertWhitelistRules(RulesWithMode(opt.Mode), WhitelistToRules(opt.Whitelist))
+	forced := mergedForcedItems(opt.ProxyForced)
+	cfg.Rules = composeRules(opt.Mode, itemsToRules(forced, GroupSelect), directRules(opt.Whitelist, forced))
 	return cfg
 }
 
 // privateCIDRCount 规则模式前缀里私有/环回网段直连规则的条数
-// （白名单规则必须插在它们之后、国内分流规则之前）。
+// （名单/分流规则必须插在它们之后、国内分流规则之前）。
 const privateCIDRCount = 4
 
-// insertWhitelistRules 把白名单规则插到私有网段规则之后；空列表原样返回。
-func insertWhitelistRules(rules, whitelist []string) []string {
-	if len(whitelist) == 0 || len(rules) <= privateCIDRCount {
-		return rules
+// composeRules 在规则模式的私有网段规则之后依序插入各名单规则块（DESIGN.md §6 顺序：
+// 私有网段 → 强制代理 → 白名单+内置直连 → cn/geosite/geoip → MATCH）；
+// 非 rule 模式的规则表只有一条 MATCH，原样返回。
+func composeRules(mode string, blocks ...[]string) []string {
+	base := RulesWithMode(mode)
+	if len(base) <= privateCIDRCount {
+		return base
 	}
-	out := make([]string, 0, len(rules)+len(whitelist))
-	out = append(out, rules[:privateCIDRCount]...)
-	out = append(out, whitelist...)
-	out = append(out, rules[privateCIDRCount:]...)
+	n := len(base)
+	for _, b := range blocks {
+		n += len(b)
+	}
+	out := make([]string, 0, n)
+	out = append(out, base[:privateCIDRCount]...)
+	for _, b := range blocks {
+		out = append(out, b...)
+	}
+	out = append(out, base[privateCIDRCount:]...)
+	return out
+}
+
+// mergedForcedItems 内置强制代理名单 + 用户补充（顺序保留，去重由 itemsToRules 完成）。
+func mergedForcedItems(user []string) []string {
+	all := make([]string, 0, len(DefaultProxyDomains)+len(user))
+	all = append(all, DefaultProxyDomains...)
+	all = append(all, user...)
+	return all
+}
+
+// ForcedProxyRules 强制代理名单（内置默认 + 用户补充）→ 指向节点选择组的规则。
+// 导出供 smoke 测试与诊断比对。
+func ForcedProxyRules(user []string) []string {
+	return itemsToRules(mergedForcedItems(user), GroupSelect)
+}
+
+// BuiltinDirectRules 内置国内直连名单 → DIRECT 规则（导出供 smoke 测试与诊断比对）。
+func BuiltinDirectRules() []string {
+	return directRules(nil, DefaultProxyDomains)
+}
+
+// ruleKey 规则的匹配身份（类型 + 匹配值，不含目标出站），用于跨名单去重。
+func ruleKey(rule string) string {
+	parts := strings.SplitN(rule, ",", 3)
+	return parts[0] + "," + parts[1]
+}
+
+// directRules 用户直连白名单 + 内置国内直连名单 → DIRECT 规则（用户条目在前）。
+// 已被强制代理名单覆盖的条目跳过——强制代理规则在前会先命中，跳过避免死规则。
+func directRules(user, forced []string) []string {
+	covered := map[string]bool{}
+	for _, item := range forced {
+		if rs := itemsToRules([]string{item}, GroupSelect); len(rs) > 0 {
+			covered[ruleKey(rs[0])] = true
+		}
+	}
+	all := make([]string, 0, len(user)+len(DefaultDirectDomains))
+	all = append(all, user...)
+	all = append(all, DefaultDirectDomains...)
+	out := make([]string, 0, len(all))
+	seen := map[string]bool{}
+	for _, item := range all {
+		rs := itemsToRules([]string{item}, "DIRECT")
+		if len(rs) != 1 {
+			continue
+		}
+		key := ruleKey(rs[0])
+		if seen[key] || covered[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, rs[0])
+	}
 	return out
 }
 
@@ -487,9 +627,10 @@ func Generate(subscriptionRaw []byte, opt Options) ([]byte, error) {
 		},
 	}
 
-	// 分流规则：域名 → 指定节点组。规则插在私有网段 4 条之后、白名单与国内分流之前
-	// ——对这些域名「只能走这一组节点」是最高优先级意图；global/direct 模式下
-	// 规则列表没有私有网段前缀，自然不插入（与白名单语义一致，见 DESIGN §6）。
+	// 分流规则：域名 → 指定节点组。规则插在私有网段 4 条之后、强制代理名单之前
+	// ——对这些域名「只能走这一组节点」是最高优先级意图（分流组与强制代理都走代理，
+	// 冲突时仅节点组不同）；global/direct 模式下规则列表没有私有网段前缀，
+	// 自然不插入（与白名单语义一致，见 DESIGN §6）。
 	routeGroups, routeRules := buildRouteGroups(realNames, opt.RouteGroups)
 	if len(routeGroups) > 0 {
 		cfg.ProxyGroups = append(cfg.ProxyGroups, routeGroups...)

@@ -6,7 +6,7 @@
   本机 shell 残留指向 127.0.0.1:7890 的死代理变量，会导致一切网络命令失败。
 - Go 命令必须带 `GOPROXY=https://goproxy.cn,direct`（GitHub/proxy.golang.org 直连超时）。
 - npm 官方源直连可用，不要设镜像。
-- mygo 库源码：`$(go env GOMODCACHE)/github.com/egoist/mygo@v0.7.1`（docs/ 与 examples/ 有全部文档与示例）。
+- mygo 库源码：`$(go env GOMODCACHE)/github.com/egoist/mygo@v0.11.1`（docs/ 与 examples/ 有全部文档与示例）。
 - mihomo 库源码：`$(go env GOMODCACHE)/github.com/metacubex/mihomo@v1.19.33`。
 - 查文档优先读本地源码，不要 WebFetch GitHub（本机直连 GitHub 超时）。
 

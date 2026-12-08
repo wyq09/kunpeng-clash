@@ -1,4 +1,5 @@
-import type { ConnectionsSnapshot, CoreStatus, DelayResult, LogEntry, Profile, RouteRule } from "./mygo";
+import type { ConnectionsSnapshot, CoreStatus, DelayResult, LogEntry, Profile, RouteRule, SiteStat } from "./mygo";
+import { extractRootHost } from "./connectionsStream";
 
 /**
  * 浏览器调试用 mock：模拟真实 mihomo IPC 的数据形态与节奏。
@@ -166,24 +167,26 @@ interface ConnSeed {
 }
 
 const CONN_SEEDS: ConnSeed[] = [
-  { host: "chatgpt.com:443", rule: "DomainSuffix", rulePayload: "chatgpt.com", chain: [MAIN_GROUP, "ChatGPT", "🇯🇵 日本2-IEPL-GPT"], process: "mihomo", down: 207360, up: 95232 },
-  { host: "1.12.12.12:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], down: 32358, up: 9421 },
-  { host: "ab.chatgpt.com:443", rule: "DomainSuffix", rulePayload: "chatgpt.com", chain: [MAIN_GROUP, "ChatGPT", "🇯🇵 日本2-IEPL-GPT"], down: 6963, up: 27955 },
-  { host: "dns.cloudflare.com:443", rule: "DomainSuffix", rulePayload: "cloudflare.com", chain: [MAIN_GROUP, AUTO_GROUP, "🇺🇸 美国2-IEPL"], down: 16077, up: 7885 },
-  { host: "ab.chatgpt.com:443", rule: "DomainSuffix", rulePayload: "chatgpt.com", chain: [MAIN_GROUP, "ChatGPT", "🇯🇵 日本2-IEPL-GPT"], down: 5325, up: 16896 },
-  { host: "ab.chatgpt.com:443", rule: "DomainSuffix", rulePayload: "chatgpt.com", chain: [MAIN_GROUP, "ChatGPT", "🇯🇵 日本3-Gemini"], down: 5325, up: 16896 },
-  { host: "39.185.254.163:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], down: 7578, up: 3891 },
-  { host: "8.8.4.4:853", rule: "Match", rulePayload: "", chain: [MAIN_GROUP, AUTO_GROUP, "🇺🇸 美国2-IEPL"], down: 7270, up: 2150 },
-  { host: "a.nel.cloudflare.com:443", rule: "Match", rulePayload: "", chain: [MAIN_GROUP, AUTO_GROUP, "🇸🇬 新加坡-Gemini-IEPL"], down: 40, up: 7475 },
-  { host: "a.nel.cloudflare.com:443", rule: "Match", rulePayload: "", chain: [MAIN_GROUP, AUTO_GROUP, "🇸🇬 新加坡-Gemini-IEPL"], down: 0, up: 7475 },
-  { host: "dns.twnic.tw:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], down: 1536, up: 1536 },
-  { host: "www.google.com:443", rule: "DomainSuffix", rulePayload: "google.com", chain: [MAIN_GROUP, "谷歌服务", "🇸🇬 新加坡-Gemini-IEPL"], process: "mihomo", down: 0, up: 1536 },
-  { host: "30-courier.push.apple.com:5223", rule: "DomainSuffix", rulePayload: "apple.com", chain: ["DIRECT"], down: 5325, up: 10547 },
-  { host: "gateway.icloud.com:443", rule: "DomainSuffix", rulePayload: "icloud.com", chain: ["DIRECT"], down: 21504, up: 10240 },
-  { host: "ocsp.apple.com:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], down: 3072, up: 2048 },
-  { host: "api.twitter.com:443", rule: "DomainSuffix", rulePayload: "twitter.com", chain: [MAIN_GROUP, "Twitter", "🇹🇼 台湾2-IEPL"], down: 18432, up: 9216 },
-  { host: "vod3.wenicdn.com:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], down: 524288, up: 16384 },
-  { host: "static.bilibili.com:443", rule: "DomainSuffix", rulePayload: "bilibili.com", chain: ["DIRECT"], down: 15872, up: 4301 },
+  { host: "chatgpt.com:443", rule: "DomainSuffix", rulePayload: "chatgpt.com", chain: [MAIN_GROUP, "ChatGPT", "🇯🇵 日本2-IEPL-GPT"], process: "Chrome", down: 207360, up: 95232 },
+  { host: "api.anthropic.com:443", rule: "DomainSuffix", rulePayload: "anthropic.com", chain: [MAIN_GROUP, "Gemini", "🇭🇰 香港-Gemini-IEPL"], process: "Cursor", down: 184320, up: 68400 },
+  { host: "tailscale.com:443", rule: "DomainSuffix", rulePayload: "tailscale.com", chain: [MAIN_GROUP, AUTO_GROUP, "🇸🇬 新加坡-Gemini-IEPL"], process: "Tailscale", down: 49152, up: 24576 },
+  { host: "ab.chatgpt.com:443", rule: "DomainSuffix", rulePayload: "chatgpt.com", chain: [MAIN_GROUP, "ChatGPT", "🇯🇵 日本2-IEPL-GPT"], process: "Chrome", down: 26963, up: 17955 },
+  { host: "github.com:443", rule: "DomainSuffix", rulePayload: "github.com", chain: [MAIN_GROUP, AUTO_GROUP, "🇸🇬 新加坡-Gemini-IEPL"], process: "Cursor", down: 64512, up: 18432 },
+  { host: "www.google.com:443", rule: "DomainSuffix", rulePayload: "google.com", chain: [MAIN_GROUP, "谷歌服务", "🇸🇬 新加坡-Gemini-IEPL"], process: "Safari", down: 32768, up: 8192 },
+  { host: "api.twitter.com:443", rule: "DomainSuffix", rulePayload: "twitter.com", chain: [MAIN_GROUP, "Twitter", "🇹🇼 台湾2-IEPL"], process: "Chrome", down: 18432, up: 9216 },
+  { host: "web.telegram.org:443", rule: "DomainSuffix", rulePayload: "telegram.org", chain: [MAIN_GROUP, "电报消息", "🇸🇬 新加坡-Gemini-IEPL"], process: "Telegram", down: 28672, up: 7168 },
+  { host: "dns.cloudflare.com:443", rule: "DomainSuffix", rulePayload: "cloudflare.com", chain: [MAIN_GROUP, AUTO_GROUP, "🇺🇸 美国2-IEPL"], process: "mihomo", down: 16077, up: 7885 },
+  { host: "8.8.4.4:853", rule: "Match", rulePayload: "", chain: [MAIN_GROUP, AUTO_GROUP, "🇺🇸 美国2-IEPL"], process: "mihomo", down: 7270, up: 2150 },
+  { host: "139.224.116.135:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], process: "Chrome", down: 32358, up: 9421 },
+  { host: "14.116.242.216:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], process: "Safari", down: 18432, up: 5120 },
+  { host: "amap.com:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], process: "Safari", down: 15872, up: 4301 },
+  { host: "gateway.icloud.com:443", rule: "DomainSuffix", rulePayload: "icloud.com", chain: ["DIRECT"], process: "iCloud", down: 21504, up: 10240 },
+  { host: "30-courier.push.apple.com:5223", rule: "DomainSuffix", rulePayload: "apple.com", chain: ["DIRECT"], process: "iCloud", down: 5325, up: 10547 },
+  { host: "static.bilibili.com:443", rule: "DomainSuffix", rulePayload: "bilibili.com", chain: ["DIRECT"], process: "Chrome", down: 124288, up: 16384 },
+  { host: "vod3.wenicdn.com:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], process: "Safari", down: 84288, up: 12384 },
+  { host: "ocsp.apple.com:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], process: "iCloud", down: 3072, up: 2048 },
+  { host: "1.12.12.12:443", rule: "GeoIP", rulePayload: "cn", chain: ["DIRECT"], process: "mihomo", down: 4096, up: 1024 },
+  { host: "a.nel.cloudflare.com:443", rule: "Match", rulePayload: "", chain: [MAIN_GROUP, AUTO_GROUP, "🇸🇬 新加坡-Gemini-IEPL"], process: "Chrome", down: 1400, up: 7475 },
 ];
 
 /* ---------------- 引擎 ---------------- */
@@ -226,8 +229,11 @@ class MockEngine {
   private upRate = 45 * 1024;
   private downRate = 1100 * 1024;
   private conns: RawConnection[] = [];
+  private siteStatsMap = new Map<string, SiteStat>();
+  private siteActiveBytes = new Map<string, { up: number; down: number }>();
   private timers: ReturnType<typeof setInterval>[] = [];
   private started = false;
+  private connTick = 0;
 
   constructor() {
     // 构建节点
@@ -261,8 +267,9 @@ class MockEngine {
       };
     }
 
-    // 构建连接
+    // 构建连接并初始化站点统计
     this.conns = CONN_SEEDS.map((s, i) => this.makeConn(s, i));
+    this.recordSiteStats();
   }
 
   private makeConn(seed: ConnSeed, i: number): RawConnection {
@@ -320,11 +327,19 @@ class MockEngine {
   }
 
   private tickConnections() {
-    for (const c of this.conns) {
-      const active = c.id.endsWith("a") || Math.random() < 0.85;
-      if (active) {
-        c.download += Math.round(Math.random() * 40 * 1024);
-        c.upload += Math.round(Math.random() * 12 * 1024);
+    this.connTick += 1;
+    const len = this.conns.length;
+    const phase = Math.floor(this.connTick / 3);
+    for (let i = 0; i < len; i++) {
+      const c = this.conns[i];
+      // 模拟真实脉冲节奏：每轮 3-5 条连接突发大流量，3-4 条小幅保活，其余静默待机
+      const slot = (i + phase) % Math.max(1, len);
+      if (slot < 3 || (slot === 7 && Math.random() < 0.7)) {
+        c.download += Math.round((12 + Math.random() * 78) * 1024);
+        c.upload += Math.round((3 + Math.random() * 22) * 1024);
+      } else if (slot < 7 || Math.random() < 0.16) {
+        c.download += Math.round(80 + Math.random() * 2800);
+        c.upload += Math.round(40 + Math.random() * 900);
       }
     }
     // 偶尔新增/移除一条连接，保持列表有生命感（列表快空时补充更快）
@@ -341,6 +356,7 @@ class MockEngine {
       downloadTotal += c.download;
       uploadTotal += c.upload;
     }
+    this.recordSiteStats();
     this.connListeners.forEach((fn) =>
       fn({
         data: {
@@ -666,6 +682,89 @@ class MockEngine {
   async closeAllConnections() {
     await delay(200);
     this.conns = [];
+    this.recordSiteStats();
+  }
+
+  private recordSiteStats() {
+    const present = new Set<string>();
+    const nowIso = new Date().toISOString();
+    for (const c of this.conns) {
+      const rawHost = c.metadata.host || "";
+      const destIP = c.metadata.destinationIP || "";
+      const site = extractRootHost(rawHost, destIP);
+      if (!site || site === "未知目标") continue;
+      present.add(c.id);
+
+      const leaf = (c.chains[c.chains.length - 1] || "").toUpperCase();
+      const route = !leaf || leaf === "DIRECT" ? "direct" : leaf.startsWith("REJECT") ? "reject" : "proxy";
+      const prev = this.siteActiveBytes.get(c.id);
+
+      const ensureSite = (incReq: boolean) => {
+        let st = this.siteStatsMap.get(site);
+        if (!st) {
+          st = {
+            site,
+            requests: 0,
+            upload: 0,
+            download: 0,
+            total: 0,
+            proxyRequests: 0,
+            directRequests: 0,
+            rejectRequests: 0,
+            lastSeen: nowIso,
+            hosts: [],
+          };
+          this.siteStatsMap.set(site, st);
+        }
+        if (incReq) {
+          st.requests += 1;
+          if (route === "direct") st.directRequests += 1;
+          else if (route === "reject") st.rejectRequests += 1;
+          else st.proxyRequests += 1;
+        }
+        const hostClean = rawHost.split(":")[0].toLowerCase();
+        if (hostClean && hostClean !== site && st.hosts && st.hosts.length < 8 && !st.hosts.includes(hostClean)) {
+          st.hosts.push(hostClean);
+        }
+        return st;
+      };
+
+      if (!prev) {
+        const st = ensureSite(true);
+        st.upload += c.upload;
+        st.download += c.download;
+        st.total = st.upload + st.download;
+        st.lastSeen = nowIso;
+        this.siteActiveBytes.set(c.id, { up: c.upload, down: c.download });
+      } else {
+        const dUp = Math.max(0, c.upload - prev.up);
+        const dDown = Math.max(0, c.download - prev.down);
+        this.siteActiveBytes.set(c.id, { up: c.upload, down: c.download });
+        if (dUp > 0 || dDown > 0) {
+          const existed = this.siteStatsMap.has(site);
+          const st = ensureSite(!existed);
+          st.upload += dUp;
+          st.download += dDown;
+          st.total = st.upload + st.download;
+          st.lastSeen = nowIso;
+        }
+      }
+    }
+    for (const id of this.siteActiveBytes.keys()) {
+      if (!present.has(id)) this.siteActiveBytes.delete(id);
+    }
+  }
+
+  async siteStats(): Promise<SiteStat[]> {
+    await delay(40);
+    return Array.from(this.siteStatsMap.values())
+      .map((s) => ({ ...s, hosts: s.hosts ? [...s.hosts] : undefined }))
+      .sort((a, b) => b.total - a.total || b.requests - a.requests || a.site.localeCompare(b.site));
+  }
+
+  async clearSiteStats(): Promise<void> {
+    await delay(100);
+    this.siteStatsMap.clear();
   }
 
   // ---- 事件订阅 ----

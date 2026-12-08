@@ -50,9 +50,11 @@ type Options struct {
 
 // Controller mihomo 嵌入驱动的生命周期管理。
 type Controller struct {
-	opt    Options
-	client *http.Client // REST（带超时）
-	mu     sync.Mutex
+	opt          Options
+	client       *http.Client // 短 REST 请求（15s 超时）
+	streamClient *http.Client // 长流请求（/traffic /logs /memory：无 body 总超时，避免每 10s 被误杀）
+	delayClient  *http.Client // 组批量测速（大订阅 60+ 节点可耗时 >10s）
+	mu           sync.Mutex
 
 	running bool
 	stopped bool   // 用户主动 Stop，看门狗不得重启
@@ -77,14 +79,27 @@ func New(opt Options) (*Controller, error) {
 		opt.ControllerAddr = "127.0.0.1:9097"
 	}
 	constant.SetHomeDir(opt.DataDir)
+	newTransport := func(respHeaderTimeout time.Duration) *http.Transport {
+		return &http.Transport{
+			Proxy:                 nil, // 同进程直连 127.0.0.1，绝不吃代理环境变量
+			DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ResponseHeaderTimeout: respHeaderTimeout,
+		}
+	}
 	return &Controller{
 		opt:     opt,
 		backoff: []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second},
 		client: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				Proxy: nil, // 同进程直连 127.0.0.1，绝不吃代理环境变量
-			},
+			Timeout:   15 * time.Second,
+			Transport: newTransport(10 * time.Second),
+		},
+		streamClient: &http.Client{
+			Timeout:   0, // 长连接流不设总超时，由 ctx 取消控制
+			Transport: newTransport(10 * time.Second),
+		},
+		delayClient: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: newTransport(25 * time.Second),
 		},
 	}, nil
 }

@@ -30,13 +30,13 @@ import (
 // 内嵌 geodata（首启动释放到数据目录，见 DESIGN.md §4/§10）
 // ---------------------------------------------------------------------------
 
-//go:embed resources/geodata/GEOIP.metadb
+//go:embed assets/geodata/GEOIP.metadb.xz
 var geoipMetadb []byte
 
 // debugDevtools KUNPENG_DEVTOOLS=1 时打开 WebView DevTools（排查前端用）。
 var debugDevtools *bool
 
-//go:embed resources/geodata/GEOSITE.dat
+//go:embed assets/geodata/GEOSITE.dat.xz
 var geositeDat []byte
 
 // 预置订阅：首启动且无本地订阅时自动导入（DESIGN §9）。订阅含私人 token，不入库；
@@ -67,6 +67,8 @@ type (
 	LogEntry = app.LogEntry
 	// ConnectionsSnapshot mihomo /connections 的快照（结构见 mihomo 文档）。
 	ConnectionsSnapshot = app.ConnectionsSnapshot
+	// SiteStat 单个站点（主域名或 IP）的累计访问流量与请求数统计。
+	SiteStat = app.SiteStat
 	// MemoryInfo 内核内存占用（字节）。
 	MemoryInfo = app.MemoryInfo
 	// DelayResult 单节点延迟测试结果（毫秒，-1 表示失败）。
@@ -245,6 +247,12 @@ func (p ProxyService) DeleteConnection(id string) error { return p.app.Impl.Conn
 // CloseAllConnections 关闭全部连接。
 func (p ProxyService) CloseAllConnections() error { return p.app.Impl.ConnectionsCloseAll() }
 
+// SiteStats 返回按总流量降序排列的站点访问统计（流量总大小与总请求数）。
+func (p ProxyService) SiteStats() ([]SiteStat, error) { return p.app.Impl.SiteStats(), nil }
+
+// ClearSiteStats 清空累计站点访问统计。
+func (p ProxyService) ClearSiteStats() error { return p.app.Impl.ClearSiteStats() }
+
 // AppService 工具页杂项。
 type AppService struct{ app *App }
 
@@ -299,7 +307,7 @@ func (s AgentService) ClearActivity() error {
 type App struct{ Impl *app.App }
 
 // appVersion 由构建注入（-ldflags "-X main.appVersion=..."），缺省读 package.json 同步的值。
-var appVersion = "0.3.0"
+var appVersion = "0.4.0"
 
 // runAgentClient 子命令：ctl（命令行）/ mcp（stdio MCP 桥）。与运行中的应用经本机网关通信。
 func runAgentClient(cmd string, args []string) int {

@@ -83,11 +83,11 @@ func newSmokeApp(t *testing.T) (*App, string) {
 		t.Fatal(err)
 	}
 
-	geoIP, err := os.ReadFile(filepath.Join("..", "..", "resources", "geodata", "GEOIP.metadb"))
+	geoIP, err := os.ReadFile(filepath.Join("..", "..", "assets", "geodata", "GEOIP.metadb.xz"))
 	if err != nil {
 		t.Skipf("缺少 geodata: %v", err)
 	}
-	geoSite, err := os.ReadFile(filepath.Join("..", "..", "resources", "geodata", "GEOSITE.dat"))
+	geoSite, err := os.ReadFile(filepath.Join("..", "..", "assets", "geodata", "GEOSITE.dat.xz"))
 	if err != nil {
 		t.Skipf("缺少 geodata: %v", err)
 	}
@@ -194,6 +194,7 @@ func TestSmokeV2Whitelist(t *testing.T) {
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 	}
 	wantPrefix = append(wantPrefix, configgen.ForcedProxyRules(nil)...)
 	wantPrefix = append(wantPrefix,
@@ -509,13 +510,14 @@ func TestSmokeV2RouteRules(t *testing.T) {
 		t.Fatalf("规范化结果不符: %+v", saved[0])
 	}
 
-	// runtime.yaml：分流规则在私有网段 4 条之后、强制代理与国内直连之前；组只含存在的节点
+	// runtime.yaml：分流规则在私有/CGNAT 网段 5 条之后、强制代理与国内直连之前；组只含存在的节点
 	rulesYAML := readRuntimeRules(t, a)
 	wantPrefix := []string{
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 		"DOMAIN-SUFFIX,chatgpt.com,AI 专线",
 		"DOMAIN-SUFFIX,claude.ai,AI 专线",
 		"IP-CIDR,10.0.0.0/8,AI 专线,no-resolve",
@@ -578,5 +580,22 @@ func TestSmokeV2RouteRules(t *testing.T) {
 	}
 	if got, err := a.RouteRulesList(id); err == nil {
 		t.Fatalf("订阅删除后规则应一并清除: %v", got)
+	}
+}
+
+// TestDecompressIfXZ 验证 xz 压缩 geodata 可无损解压且未压缩数据原样透传。
+func TestDecompressIfXZ(t *testing.T) {
+	plain := []byte("plain-geodata-bytes")
+	gotPlain, err := DecompressIfXZ(plain)
+	if err != nil || string(gotPlain) != string(plain) {
+		t.Fatalf("未压缩透传失败: got=%q err=%v", gotPlain, err)
+	}
+	compressed, err := os.ReadFile(filepath.Join("..", "..", "assets", "geodata", "GEOSITE.dat.xz"))
+	if err != nil {
+		t.Skipf("缺少 geodata: %v", err)
+	}
+	raw, err := DecompressIfXZ(compressed)
+	if err != nil || len(raw) <= len(compressed) {
+		t.Fatalf("xz 解压异常: rawLen=%d compLen=%d err=%v", len(raw), len(compressed), err)
 	}
 }

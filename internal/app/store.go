@@ -1,11 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"kunpeng/internal/corectl"
 	"kunpeng/internal/subscription"
 
+	"github.com/ulikunitz/xz"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -101,6 +104,7 @@ func New(opt Options) (*App, error) {
 	if err := os.MkdirAll(filepath.Join(a.dataDir, "profiles"), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
+	a.siteStats = newSiteStatsTracker(filepath.Join(a.dataDir, "site_stats.json"))
 	a.releaseGeodata()
 	if err := a.loadState(); err != nil {
 		return nil, err
@@ -135,6 +139,9 @@ func New(opt Options) (*App, error) {
 			}
 		},
 		OnConnections: func(snapshot map[string]any) {
+			if a.siteStats != nil {
+				a.siteStats.RecordSnapshot(snapshot)
+			}
 			a.liveMu.Lock()
 			a.lastConns = snapshot
 			a.liveMu.Unlock()
@@ -248,6 +255,9 @@ func (a *App) Shutdown() {
 	}
 	if a.core != nil {
 		a.core.Shutdown()
+	}
+	if a.siteStats != nil {
+		a.siteStats.Flush()
 	}
 	a.clearSystemProxyIfOurs()
 	if tun {
@@ -400,6 +410,21 @@ func (a *App) firstRunImport() error {
 	return a.ProfileActivate(p.ID)
 }
 
+// xzMagic 是 xz 压缩流的 6 字节文件头魔数。
+var xzMagic = []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}
+
+// DecompressIfXZ 若 data 带 xz 文件头则无损解压返回；否则原样返回（兼容未压缩输入）。
+func DecompressIfXZ(data []byte) ([]byte, error) {
+	if len(data) < len(xzMagic) || !bytes.Equal(data[:len(xzMagic)], xzMagic) {
+		return data, nil
+	}
+	r, err := xz.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
+}
+
 // releaseGeodata 把内嵌 geodata 释放到数据目录（已存在则跳过）。
 // 目标名与 mihomo constant/path.go 的查找规则一致：
 // geoip.metadb（MMDB() 大小写不敏感匹配）与 GeoSite.dat。
@@ -419,15 +444,20 @@ func (a *App) releaseGeodata() {
 		if _, err := os.Stat(dst); err == nil {
 			continue
 		}
+		raw, err := DecompressIfXZ(p.data)
+		if err != nil {
+			log.Printf("[kunpeng] 解压 %s 失败: %v", p.name, err)
+			continue
+		}
 		tmp := dst + ".tmp"
-		if err := os.WriteFile(tmp, p.data, 0o644); err != nil {
+		if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 			log.Printf("[kunpeng] 释放 %s 失败: %v", p.name, err)
 			continue
 		}
 		if err := os.Rename(tmp, dst); err != nil {
 			log.Printf("[kunpeng] 释放 %s 失败: %v", p.name, err)
 		} else {
-			log.Printf("[kunpeng] 已释放 geodata: %s（%d 字节）", p.name, len(p.data))
+			log.Printf("[kunpeng] 已释放 geodata: %s（%d 字节）", p.name, len(raw))
 		}
 	}
 }

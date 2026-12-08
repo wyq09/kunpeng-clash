@@ -1,11 +1,11 @@
 {
   "name": "kunpeng-clash",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "mygo dev",
-    "build": "mygo build",
+    "build": "GOFLAGS=-tags=no_easytier,no_zerotier,no_tailscale,no_fake_tcp mygo build",
     "generate": "mygo generate",
     "dev:web": "vite",
     "build:web": "tsc --noEmit && vite build",
@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "jsqr": "^1.4.0",
-    "mygo-runtime": "^0.7.1",
+    "mygo-runtime": "0.11.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -21,7 +21,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "mygo-cli": "^0.7.1",
+    "mygo-cli": "0.11.1",
     "typescript": "^5.9.0",
     "vite": "^7.1.0"
   },

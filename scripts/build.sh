@@ -12,6 +12,8 @@ cd "$(dirname "$0")/.."
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 # Go 依赖统一走国内代理（proxy.golang.org 直连超时）
 export GOPROXY=https://goproxy.cn,direct
+# 裁剪未使用的组网协议与 Linux faketcp 引擎（easytier+wazero / zerotier / tailscale），显著减小二进制体积
+export GOFLAGS="-tags=no_easytier,no_zerotier,no_tailscale,no_fake_tcp"
 
 echo "==> [1/3] mygo generate（重生成 src/mygo.ts，保证与 main.go 契约一致）"
 npx mygo-cli generate .

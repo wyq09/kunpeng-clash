@@ -44,6 +44,7 @@ func (a *App) ProfilesList() []Profile {
 
 // ProfileAdd 拉取 url 并新增订阅（name 为空时取订阅文件名）。
 func (a *App) ProfileAdd(rawURL, name string) (Profile, error) {
+	a.syncSubscriptionProxy()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	res, err := subscription.Fetch(ctx, rawURL)
@@ -89,7 +90,7 @@ func (a *App) ProfileAdd(rawURL, name string) (Profile, error) {
 // ProfileUpdate 重新拉取订阅内容与流量信息；激活订阅且内核可用时热应用
 // （含 TUN 特权内核 REST 重载）；调度器与手动更新共用本方法。
 func (a *App) ProfileUpdate(id string) (Profile, error) {
-	subscription.SetProxyFallback(fmt.Sprintf("127.0.0.1:%d", a.MixedPort()))
+	a.syncSubscriptionProxy()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	a.mu.Lock()
@@ -190,14 +191,9 @@ func (a *App) ProfileActivate(id string) error {
 	}
 	a.pushStatus("")
 
-	// 预热：立即触发一轮自动组测速，让 url-test 马上收敛到真实可用节点，
-	// 而不是等 interval（300s）或停在测速尚未完成的默认节点上。
+	// 预热：自愈历史 cache.db 的 GLOBAL->DIRECT，并触发自动组测速收敛到真实可用节点。
 	if a.coreAvailable() {
-		go func() {
-			if _, err := a.core.GroupDelay(configgen.GroupAuto, configgen.HealthURL, 5000); err != nil {
-				log.Printf("[kunpeng] 自动组预热测速失败（不影响使用）: %v", err)
-			}
-		}()
+		go a.postStartSetup(id)
 	}
 	return nil
 }
@@ -249,6 +245,7 @@ func (a *App) CoreStart() error {
 		return err
 	}
 	a.pushStatus("")
+	go a.postStartSetup(activeID)
 	return nil
 }
 
@@ -331,6 +328,9 @@ func (a *App) CoreSetMode(mode string) error {
 	a.mu.Unlock()
 	if err := a.hotApply(); err != nil {
 		return err
+	}
+	if mode == "global" && a.coreAvailable() {
+		a.fixGlobalSelection()
 	}
 	a.pushStatus("")
 	return a.saveState()
@@ -510,6 +510,22 @@ func (a *App) ConnectionsCloseAll() error {
 	return a.core.CloseAllConnections()
 }
 
+// SiteStats 返回按总流量降序排列的站点访问统计（流量总大小与总请求数）。
+func (a *App) SiteStats() []SiteStat {
+	if a.siteStats == nil {
+		return nil
+	}
+	return a.siteStats.Snapshot()
+}
+
+// ClearSiteStats 清空累计站点访问统计。
+func (a *App) ClearSiteStats() error {
+	if a.siteStats == nil {
+		return nil
+	}
+	return a.siteStats.Clear()
+}
+
 // PublicIP 通过当前代理端口查询公网出口 IP。
 func (a *App) PublicIP() (string, error) {
 	port := a.MixedPort()
@@ -580,6 +596,63 @@ func (a *App) OpenDataDir() error {
 // ---------------------------------------------------------------------------
 // 内部工具
 // ---------------------------------------------------------------------------
+
+// syncSubscriptionProxy 内核可用时启用本地代理作为订阅拉取兜底，否则禁用。
+func (a *App) syncSubscriptionProxy() {
+	if a.coreAvailable() {
+		subscription.SetProxyFallback(fmt.Sprintf("127.0.0.1:%d", a.MixedPort()))
+	} else {
+		subscription.SetProxyFallback("")
+	}
+}
+
+// fixGlobalSelection 自愈旧版 cache.db 中 store-selected 遗留的 GLOBAL -> DIRECT，
+// 避免用户切到全局模式后实际全部直连。
+func (a *App) fixGlobalSelection() {
+	all, err := a.core.All()
+	if err != nil {
+		return
+	}
+	proxies, _ := all["proxies"].(map[string]any)
+	global, _ := proxies["GLOBAL"].(map[string]any)
+	if now, _ := global["now"].(string); now == "DIRECT" {
+		if err := a.core.Select("GLOBAL", configgen.GroupSelect); err != nil {
+			log.Printf("[kunpeng] 修正 GLOBAL 组默认选向失败: %v", err)
+		} else {
+			log.Printf("[kunpeng] 已自愈历史 cache.db 的 GLOBAL->DIRECT，切回 %s", configgen.GroupSelect)
+		}
+	}
+}
+
+// postStartSetup 内核启动或激活订阅后的异步初始化：
+// 1. 自愈 GLOBAL->DIRECT；
+// 2. 预热主自动组与自定义自动分流组测速，全部节点不可用时提示用户。
+func (a *App) postStartSetup(profileID string) {
+	if !a.coreAvailable() {
+		return
+	}
+	a.fixGlobalSelection()
+
+	if _, err := a.core.GroupDelay(configgen.GroupAuto, configgen.HealthURL, 5000); err != nil {
+		log.Printf("[kunpeng] 自动组预热测速失败: %v", err)
+		a.pushStatusMessage("当前订阅节点全部无法连通，请尝试更新订阅或切换其他订阅")
+	}
+
+	if profileID == "" {
+		return
+	}
+	a.mu.Lock()
+	rules := append([]RouteRule(nil), a.state.RouteRules[profileID]...)
+	a.mu.Unlock()
+	for _, r := range rules {
+		if !r.Auto || r.Name == "" {
+			continue
+		}
+		if _, err := a.core.GroupDelay(r.Name, configgen.HealthURL, 5000); err != nil {
+			log.Printf("[kunpeng] 分流组 %s 预热测速失败（不影响使用）: %v", r.Name, err)
+		}
+	}
+}
 
 // buildRuntime 用激活订阅原文 + 自定义节点 + 白名单 + 分流规则生成 runtime.yaml 字节流。
 func (a *App) buildRuntime(activeID string) ([]byte, error) {
@@ -726,6 +799,7 @@ func (a *App) ProfileEdit(id, name, newURL string, autoUpdate bool, updateInterv
 	// URL 变更：先拉取（不持锁，网络 IO 最长 45s）再落盘。
 	var res *subscription.Result
 	if newURL != "" && newURL != oldURL {
+		a.syncSubscriptionProxy()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		var err error

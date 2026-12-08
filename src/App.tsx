@@ -7,6 +7,7 @@ import Dashboard from "./pages/Dashboard";
 import Proxies from "./pages/Proxies";
 import Profiles from "./pages/Profiles";
 import Connections from "./pages/Connections";
+import type { ConnectionsViewMode } from "./pages/Connections";
 import Tools from "./pages/Tools";
 import ThemePage from "./pages/ThemePage";
 import Agent from "./pages/Agent";
@@ -67,6 +68,7 @@ export default function App() {
   const [status, setStatus] = useState<CoreStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [initialGroup, setInitialGroup] = useState<string | undefined>(undefined);
+  const [initialConnView, setInitialConnView] = useState<ConnectionsViewMode | undefined>(undefined);
   const [smartMode, setSmartMode] = useState<boolean>(() => {
     try {
       const v = localStorage.getItem(SMART_MODE_KEY);
@@ -168,7 +170,14 @@ export default function App() {
     setToolsSubpage(null);
   }, []);
 
+  const goConnections = useCallback((view?: ConnectionsViewMode) => {
+    setInitialConnView(view);
+    setPage("connections");
+    setToolsSubpage(null);
+  }, []);
+
   const changePage = useCallback((id: PageId) => {
+    if (id === "connections") setInitialConnView(undefined);
     setPage(id);
     setToolsSubpage(null);
   }, []);
@@ -238,11 +247,17 @@ export default function App() {
       <main className="content" ref={contentRef}>
         <div key={`${page}-${toolsSubpage ?? ""}-${page === "profiles" || page === "proxies" ? dataRev : 0}`} className="page-anim">
           {page === "dashboard" && (
-            <Dashboard status={status} goProxies={goProxies} smartMode={smartMode} onSmartModeChange={changeSmartMode} />
+            <Dashboard
+              status={status}
+              goProxies={goProxies}
+              goConnections={goConnections}
+              smartMode={smartMode}
+              onSmartModeChange={changeSmartMode}
+            />
           )}
           {page === "proxies" && <Proxies status={status} initialGroup={initialGroup} />}
           {page === "profiles" && <Profiles />}
-          {page === "connections" && <Connections status={status} />}
+          {page === "connections" && <Connections status={status} initialView={initialConnView} />}
           {page === "agent" && <Agent />}
           {page === "tools" &&
             (toolsSubpage === "theme" ? (

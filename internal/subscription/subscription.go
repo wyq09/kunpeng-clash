@@ -55,7 +55,16 @@ var fetchClient = &http.Client{
 // 经本地内核混合端口自动重试一次——机场订阅域名被墙内 DNS 污染但节点
 // 服务器域名仍可用时，远端解析往往仍能命中。
 func Fetch(ctx context.Context, rawURL string) (*Result, error) {
-	raw, hdr, err := fetchOnce(ctx, rawURL, "")
+	directCtx := ctx
+	var directCancel context.CancelFunc
+	if proxyAddr != "" {
+		// 配置了本地代理兜底时，直连最多等 12s，避免被墙域名耗尽 30s/45s 总预算才切代理。
+		directCtx, directCancel = context.WithTimeout(ctx, 12*time.Second)
+	}
+	raw, hdr, err := fetchOnce(directCtx, rawURL, "")
+	if directCancel != nil {
+		directCancel()
+	}
 	if err == nil {
 		return parseResult(raw, hdr)
 	}

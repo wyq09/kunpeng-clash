@@ -1,7 +1,9 @@
 package configgen
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/ulikunitz/xz"
 
 	"kunpeng/internal/nodelink"
 
@@ -35,16 +38,24 @@ rules:
   - MATCH,DIRECT
 `
 
-// releaseGeo 把仓库内真实 geodata 拷进临时目录。
+// releaseGeo 把仓库内压缩 geodata 解压并拷进临时目录。
 // DNS fallback-filter(geoip) 会让 ParseWithBytes 预加载 MMDB——生产路径
 // 由 app.releaseGeodata 先释放，测试同样先释放，否则会去 GitHub 下载超时。
 func releaseGeo(t *testing.T, dir string) {
 	t.Helper()
 	for _, f := range []string{"GEOIP.metadb", "GEOSITE.dat"} {
-		src := filepath.Join("../../resources/geodata", f)
-		data, err := os.ReadFile(src)
+		src := filepath.Join("../../assets/geodata", f+".xz")
+		compressed, err := os.ReadFile(src)
 		if err != nil {
 			t.Skipf("缺少 %s: %v", src, err)
+		}
+		xr, err := xz.NewReader(bytes.NewReader(compressed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(xr)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, f), data, 0o644); err != nil {
 			t.Fatal(err)
@@ -82,6 +93,10 @@ func TestGenerateAndParse(t *testing.T) {
 			Type    string   `yaml:"type"`
 			Proxies []string `yaml:"proxies"`
 		} `yaml:"proxy-groups"`
+		DNS struct {
+			ProxyServerNameserver []string          `yaml:"proxy-server-nameserver"`
+			NameserverPolicy      map[string]string `yaml:"nameserver-policy"`
+		} `yaml:"dns"`
 		Rules []string `yaml:"rules"`
 	}
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
@@ -94,14 +109,25 @@ func TestGenerateAndParse(t *testing.T) {
 	if len(cfg.Proxies) != 2 {
 		t.Fatalf("节点数不符: %d", len(cfg.Proxies))
 	}
-	if len(cfg.ProxyGroups) != 2 ||
-		cfg.ProxyGroups[0].Name != GroupSelect || cfg.ProxyGroups[1].Name != GroupAuto {
+	if len(cfg.ProxyGroups) != 3 ||
+		cfg.ProxyGroups[0].Name != GroupSelect || cfg.ProxyGroups[1].Name != GroupAuto || cfg.ProxyGroups[2].Name != "GLOBAL" {
 		t.Fatalf("策略组不符: %+v", cfg.ProxyGroups)
 	}
 	// 含特殊字符的节点名必须完整保留
 	if len(cfg.ProxyGroups[1].Proxies) != 2 ||
 		cfg.ProxyGroups[1].Proxies[1] != "🇯🇵 日本 [B]:02" {
 		t.Fatalf("节点名丢失或被改写: %v", cfg.ProxyGroups[1].Proxies)
+	}
+	if len(cfg.DNS.ProxyServerNameserver) == 0 {
+		t.Fatal("proxy-server-nameserver 不能为空")
+	}
+	for _, ns := range cfg.DNS.ProxyServerNameserver {
+		if !strings.HasPrefix(ns, "https://") {
+			t.Fatalf("proxy-server-nameserver 应全部为加密 DoH（防 UDP 抢答污染），实际含: %q", ns)
+		}
+	}
+	if cfg.DNS.NameserverPolicy["+.local"] != "system" || cfg.DNS.NameserverPolicy["+.lan"] != "system" {
+		t.Fatalf("nameserver-policy 缺少内网域名直连 system 策略: %+v", cfg.DNS.NameserverPolicy)
 	}
 }
 
@@ -352,6 +378,7 @@ func TestGenerateWithWhitelist(t *testing.T) {
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 	}
 	want = append(want, itemsToRules(DefaultProxyDomains, GroupSelect)...)
 	want = append(want,
@@ -441,12 +468,21 @@ func TestGenerateWithCustomProxies(t *testing.T) {
 	}
 }
 
-// 确保 geodata 资源文件存在（生产路径由 main.go go:embed 提供）。
+// 确保压缩后的 geodata 资源文件存在且可正常解压（生产路径由 main.go go:embed 提供）。
 func TestGeoDataResourcesExist(t *testing.T) {
-	root := "../../resources/geodata"
-	for _, f := range []string{"GEOIP.metadb", "GEOSITE.dat"} {
-		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
-			t.Fatalf("resources/geodata/%s 缺失: %v", f, err)
+	root := "../../assets/geodata"
+	for _, f := range []string{"GEOIP.metadb.xz", "GEOSITE.dat.xz"} {
+		data, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatalf("assets/geodata/%s 缺失: %v", f, err)
+		}
+		xr, err := xz.NewReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("assets/geodata/%s 不是合法 xz: %v", f, err)
+		}
+		raw, err := io.ReadAll(xr)
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("assets/geodata/%s 解压失败或为空: len=%d err=%v", f, len(raw), err)
 		}
 	}
 }
@@ -479,7 +515,7 @@ func TestGenerateTunEnabled(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.TUN.Enable || cfg.TUN.Stack != "mixed" || !cfg.TUN.AutoRoute ||
+	if !cfg.TUN.Enable || cfg.TUN.Stack != "system" || !cfg.TUN.AutoRoute ||
 		!cfg.TUN.AutoDetectInterface || len(cfg.TUN.DNSHijack) == 0 || cfg.TUN.DNSHijack[0] != "any:53" {
 		t.Fatalf("TUN 模板字段不符: %+v", cfg.TUN)
 	}
@@ -592,19 +628,20 @@ func TestGenerateWithRouteGroups(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	// 组：固定 2 个 + 1 个分流组（空组整组跳过）
-	if len(cfg.ProxyGroups) != 3 || cfg.ProxyGroups[2].Name != "AI 专线" || cfg.ProxyGroups[2].Type != "select" {
+	// 组：固定 3 个（含 GLOBAL）+ 1 个分流组（空组整组跳过）
+	if len(cfg.ProxyGroups) != 4 || cfg.ProxyGroups[2].Name != "GLOBAL" || cfg.ProxyGroups[3].Name != "AI 专线" || cfg.ProxyGroups[3].Type != "select" {
 		t.Fatalf("策略组不符: %+v", cfg.ProxyGroups)
 	}
-	if len(cfg.ProxyGroups[2].Proxies) != 1 || cfg.ProxyGroups[2].Proxies[0] != "🇯🇵 日本 [B]:02" {
-		t.Fatalf("分流组节点过滤失败: %v", cfg.ProxyGroups[2].Proxies)
+	if len(cfg.ProxyGroups[3].Proxies) != 1 || cfg.ProxyGroups[3].Proxies[0] != "🇯🇵 日本 [B]:02" {
+		t.Fatalf("分流组节点过滤失败: %v", cfg.ProxyGroups[3].Proxies)
 	}
-	// 规则顺序：私有网段 4 条 → 分流规则 → 强制代理（内置）→ 白名单 → 国内分流
+	// 规则顺序：私有/CGNAT 网段 5 条 → 分流规则 → 强制代理（内置）→ 白名单 → 国内分流
 	want := []string{
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 		"DOMAIN-SUFFIX,chatgpt.com,AI 专线",
 		"DOMAIN-SUFFIX,claude.ai,AI 专线",
 		"IP-CIDR,10.0.0.0/8,AI 专线,no-resolve",
@@ -650,6 +687,8 @@ func TestGenerateRouteGroupsAutoType(t *testing.T) {
 			Type     string   `yaml:"type"`
 			URL      string   `yaml:"url"`
 			Interval int      `yaml:"interval"`
+			Timeout  int      `yaml:"timeout"`
+			Lazy     *bool    `yaml:"lazy"`
 			Proxies  []string `yaml:"proxies"`
 		} `yaml:"proxy-groups"`
 	}
@@ -660,7 +699,7 @@ func TestGenerateRouteGroupsAutoType(t *testing.T) {
 	for _, g := range cfg.ProxyGroups {
 		if g.Name == "AI 专线" {
 			found = true
-			if g.Type != "url-test" || g.URL != HealthURL || g.Interval != 300 || len(g.Proxies) != 1 {
+			if g.Type != "url-test" || g.URL != HealthURL || g.Interval != 300 || g.Timeout != 5000 || g.Lazy == nil || !*g.Lazy || len(g.Proxies) != 1 {
 				t.Fatalf("Auto 组模板不符: %+v", g)
 			}
 		}

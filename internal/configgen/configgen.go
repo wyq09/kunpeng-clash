@@ -36,7 +36,8 @@ const (
 // DefaultBypassDomains 系统代理默认排除域名（DESIGN.md §8）。
 var DefaultBypassDomains = []string{
 	"127.0.0.1", "localhost", "192.168.0.0/16", "10.0.0.0/8",
-	"172.16.0.0/12", "*.local", "*.cn", "*.lan",
+	"172.16.0.0/12", "100.64.0.0/10", "::1", "fe80::/10", "fc00::/7",
+	"*.local", "*.cn", "*.lan",
 }
 
 // DefaultProxyDomains 内置强制代理名单（DESIGN.md §6）。境内无法直连的主流服务，
@@ -143,14 +144,15 @@ type profileCfg struct {
 }
 
 type dnsCfg struct {
-	Enable                bool     `yaml:"enable"`
-	IPv6                  bool     `yaml:"ipv6"`
-	EnhancedMode          string   `yaml:"enhanced-mode"`
-	FakeIPRange           string   `yaml:"fake-ip-range"`
-	FakeIPFilter          []string `yaml:"fake-ip-filter"`
-	DefaultNameserver     []string `yaml:"default-nameserver"`
-	ProxyServerNameserver []string `yaml:"proxy-server-nameserver"`
-	Nameserver            []string `yaml:"nameserver"`
+	Enable                bool              `yaml:"enable"`
+	IPv6                  bool              `yaml:"ipv6"`
+	EnhancedMode          string            `yaml:"enhanced-mode"`
+	FakeIPRange           string            `yaml:"fake-ip-range"`
+	FakeIPFilter          []string          `yaml:"fake-ip-filter"`
+	DefaultNameserver     []string          `yaml:"default-nameserver"`
+	ProxyServerNameserver []string          `yaml:"proxy-server-nameserver"`
+	Nameserver            []string          `yaml:"nameserver"`
+	NameserverPolicy      map[string]string `yaml:"nameserver-policy,omitempty"`
 }
 
 type tunCfg struct {
@@ -161,14 +163,33 @@ type tunCfg struct {
 	AutoDetectInterface bool     `yaml:"auto-detect-interface"`
 }
 
-type proxyGroup struct {
-	Name      string   `yaml:"name"`
-	Type      string   `yaml:"type"`
-	URL       string   `yaml:"url,omitempty"`
-	Interval  int      `yaml:"interval,omitempty"`
-	Tolerance int      `yaml:"tolerance,omitempty"`
-	Proxies   []string `yaml:"proxies"`
+type sniffProtoCfg struct {
+	Ports        []string `yaml:"ports"`
+	OverrideDest *bool    `yaml:"override-destination,omitempty"`
 }
+
+type snifferCfg struct {
+	Enable          bool                     `yaml:"enable"`
+	ForceDNSMapping bool                     `yaml:"force-dns-mapping"`
+	ParsePureIP     bool                     `yaml:"parse-pure-ip"`
+	OverrideDest    bool                     `yaml:"override-destination"`
+	Sniff           map[string]sniffProtoCfg `yaml:"sniff"`
+	SkipDomain      []string                 `yaml:"skip-domain,omitempty"`
+}
+
+type proxyGroup struct {
+	Name           string   `yaml:"name"`
+	Type           string   `yaml:"type"`
+	URL            string   `yaml:"url,omitempty"`
+	Interval       int      `yaml:"interval,omitempty"`
+	Timeout        int      `yaml:"timeout,omitempty"`
+	MaxFailedTimes int      `yaml:"max-failed-times,omitempty"`
+	Tolerance      int      `yaml:"tolerance,omitempty"`
+	Lazy           *bool    `yaml:"lazy,omitempty"`
+	Proxies        []string `yaml:"proxies"`
+}
+
+func boolPtr(v bool) *bool { return &v }
 
 // RuntimeConfig 与 DESIGN.md §6 的 runtime.yaml 一一对应。
 type RuntimeConfig struct {
@@ -180,7 +201,13 @@ type RuntimeConfig struct {
 	ExternalController string           `yaml:"external-controller"`
 	Secret             string           `yaml:"secret"`
 	IPv6               bool             `yaml:"ipv6"`
+	UnifiedDelay       bool             `yaml:"unified-delay"`
+	TCPConcurrent      bool             `yaml:"tcp-concurrent"`
+	KeepAliveIdle      int              `yaml:"keep-alive-idle"`
+	KeepAliveInterval  int              `yaml:"keep-alive-interval"`
+	FindProcessMode    string           `yaml:"find-process-mode"`
 	Profile            profileCfg       `yaml:"profile"`
+	Sniffer            snifferCfg       `yaml:"sniffer"`
 	DNS                dnsCfg           `yaml:"dns"`
 	TUN                tunCfg           `yaml:"tun"`
 	Proxies            []map[string]any `yaml:"proxies,omitempty"`
@@ -208,24 +235,54 @@ func NewDefault(opt Options) *RuntimeConfig {
 		ExternalController: opt.ExternalController,
 		Secret:             opt.Secret,
 		IPv6:               opt.IPv6,
+		UnifiedDelay:       true, // 测真实 HTTP RTT 而非仅 TCP 握手，过滤假通中转节点
+		TCPConcurrent:      true, // 多 IP 节点并发建连（Happy Eyeballs），避免单死 IP 卡顿
+		KeepAliveIdle:      15,   // 缩短保活探测，Wi-Fi 唤醒/NAT 超时后迅速释放僵尸连接
+		KeepAliveInterval:  15,
+		FindProcessMode:    "strict",
 		Profile:            profileCfg{StoreSelected: true, StoreFakeIP: true},
+		Sniffer: snifferCfg{
+			Enable:          true,
+			ForceDNSMapping: true,
+			ParsePureIP:     true,
+			OverrideDest:    true,
+			Sniff: map[string]sniffProtoCfg{
+				"HTTP": {Ports: []string{"80", "8080-8880"}, OverrideDest: boolPtr(true)},
+				"TLS":  {Ports: []string{"443", "8443"}},
+				"QUIC": {Ports: []string{"443", "8443"}},
+			},
+			SkipDomain: []string{"Mijia Cloud", "+.push.apple.com"},
+		},
 		DNS: dnsCfg{
 			Enable:       true,
 			IPv6:         false,
 			EnhancedMode: "fake-ip",
 			FakeIPRange:  "198.18.0.1/16",
-			FakeIPFilter: []string{"*.lan", "*.local", "+.msftconnecttest.com", "+.msftncsi.com"},
-			// bootstrap：解析 DoH 服务器域名用
-			DefaultNameserver: []string{"223.5.5.5", "119.29.29.29"},
-			// 代理节点服务器域名专用（直连国内 DoH，绝不能走国外 fallback——直连必被墙）
-			ProxyServerNameserver: []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"},
-			// 本地解析只服务 DIRECT 流量（按规则国外域名全走代理、fake-ip 下不本地解析），
-			// 因此不需要国外 fallback；保留 fallback 反而会在墙内拖死所有解析。
-			Nameserver: []string{"https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"},
+			FakeIPFilter: []string{
+				"*.lan", "*.local", "+.arpa", "+.internal", "+.home.arpa",
+				"+.msftconnecttest.com", "+.msftncsi.com",
+				"+.stun.*.*", "+.stun.*.*.*", "time.*.com", "time.*.gov",
+				"time.*.edu.cn", "time.*.apple.com", "time-ios.apple.com",
+				"ntp.*.com", "+.ntp.org.cn", "+.pool.ntp.org",
+				"localhost.ptlogin2.qq.com", "WORKGROUP",
+			},
+			// bootstrap：解析 DoH 服务器域名用（追加 system 兼容禁外网 UDP/53 的企业内网）
+			DefaultNameserver: []string{"223.5.5.5", "119.29.29.29", "system"},
+			// 代理节点服务器域名专用：全部使用加密 DoH（IP 版 DoH 无需 bootstrap），
+			// 彻底杜绝明文 UDP/53 遭 GFW 抢答污染，避免境外节点解析失联或错连假 IP。
+			ProxyServerNameserver: []string{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query", "https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"},
+			// 本地直连解析：加密 DoH 并行（含 IP 直连 DoH），切网/休眠唤醒恢复更快且防劫持
+			Nameserver: []string{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query", "https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"},
+			NameserverPolicy: map[string]string{
+				"+.lan":       "system",
+				"+.local":     "system",
+				"+.internal":  "system",
+				"+.home.arpa": "system",
+			},
 		},
 		// TUN：GUI 内嵌内核无 root 时不可用，置位时由特权子进程承载内核；
-		// 模板其余字段沿用：mixed 栈、DNS 劫持 any:53、自动路由与接口探测。
-		TUN: tunCfg{Enable: opt.Tun, Stack: "mixed", DNSHijack: []string{"any:53"}, AutoRoute: true, AutoDetectInterface: true},
+		// macOS 下使用原生 system 栈（无需 gVisor 依赖、性能更稳、体积更小）。
+		TUN: tunCfg{Enable: opt.Tun, Stack: "system", DNSHijack: []string{"any:53"}, AutoRoute: true, AutoDetectInterface: true},
 	}
 	forced := mergedForcedItems(opt.ProxyForced)
 	cfg.Rules = composeRules(opt.Mode, itemsToRules(forced, GroupSelect), directRules(opt.Whitelist, forced))
@@ -234,7 +291,7 @@ func NewDefault(opt Options) *RuntimeConfig {
 
 // privateCIDRCount 规则模式前缀里私有/环回网段直连规则的条数
 // （名单/分流规则必须插在它们之后、国内分流规则之前）。
-const privateCIDRCount = 4
+const privateCIDRCount = 5
 
 // composeRules 在规则模式的私有网段规则之后依序插入各名单规则块（DESIGN.md §6 顺序：
 // 私有网段 → 强制代理 → 白名单+内置直连 → cn/geosite/geoip → MATCH）；
@@ -448,7 +505,10 @@ func buildRouteGroups(available []string, groups []RouteGroup) ([]proxyGroup, []
 			pg.Type = "url-test"
 			pg.URL = HealthURL
 			pg.Interval = 300
-			pg.Tolerance = 80
+			pg.Timeout = 5000
+			pg.MaxFailedTimes = 2
+			pg.Tolerance = 100
+			pg.Lazy = boolPtr(true)
 		} else {
 			pg.Type = "select"
 		}
@@ -498,6 +558,16 @@ func itemsToRules(items []string, target string) []string {
 				continue
 			}
 			rule = "DOMAIN-SUFFIX," + host + "," + target
+		case strings.HasPrefix(s, "*") && strings.Contains(s[1:], ".") && !strings.Contains(s[1:], "*"):
+			// 容忍用户漏写点的写法（如 *claude.ai / *tencent.com → DOMAIN-SUFFIX,claude.ai）
+			host := strings.TrimLeft(s[1:], ".")
+			if host == "" {
+				continue
+			}
+			rule = "DOMAIN-SUFFIX," + host + "," + target
+		case strings.Contains(s, "*"):
+			// 含其余通配符（如 claude*）交给 mihomo 原生 DOMAIN-WILDCARD
+			rule = "DOMAIN-WILDCARD," + s + "," + target
 		case strings.Contains(s, "."):
 			// 裸域名（example.com，仅 1 个点）按后缀匹配（含自身+子域）；
 			// 带子域前缀的（a.example.com，≥2 个点）按精确域名匹配。
@@ -530,12 +600,13 @@ func RulesWithMode(mode string) []string {
 		return []string{"MATCH," + GroupSelect}
 	default:
 		return []string{
-			// 环回/私有网段必须直连：防止对 127.0.0.1:9097 等本机服务的请求被
-			// 扔给节点造成 502/回环（系统代理 bypass 之外的内核层保险丝）。
+			// 环回/私有/CGNAT 网段必须直连：防止对 127.0.0.1:9097 等本机服务或 Tailscale
+			// 流量被扔给节点造成 502/回环（系统代理 bypass 之外的内核层保险丝）。
 			"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
 			"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+			"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 			"DOMAIN-SUFFIX,cn,DIRECT",
 			"DOMAIN-KEYWORD,baidu,DIRECT",
 			"DOMAIN-KEYWORD,tencent,DIRECT",
@@ -618,12 +689,23 @@ func Generate(subscriptionRaw []byte, opt Options) ([]byte, error) {
 			Proxies: append([]string{GroupAuto, "DIRECT"}, realNames...),
 		},
 		{
-			Name:      GroupAuto,
-			Type:      "url-test",
-			URL:       HealthURL,
-			Interval:  300,
-			Tolerance: 80,
-			Proxies:   realNames,
+			Name:           GroupAuto,
+			Type:           "url-test",
+			URL:            HealthURL,
+			Interval:       300,
+			Timeout:        5000,
+			MaxFailedTimes: 2,
+			Tolerance:      100,
+			Lazy:           boolPtr(true),
+			Proxies:        realNames,
+		},
+		// 显式定义 GLOBAL 策略组并默认指向 🚀 节点选择：
+		// mihomo 在 mode: global 下会忽略 rules 全走 GLOBAL，缺省自动生成的 GLOBAL
+		// 首项是 DIRECT，导致用户切「全局加速」后实际全部直连被墙。
+		{
+			Name:    "GLOBAL",
+			Type:    "select",
+			Proxies: append([]string{GroupSelect, GroupAuto, "DIRECT"}, realNames...),
 		},
 	}
 
@@ -647,11 +729,15 @@ func Generate(subscriptionRaw []byte, opt Options) ([]byte, error) {
 
 // IsInfoNode 判断节点名是否为机场信息占位节点（非真实可连节点）。
 func IsInfoNode(name string) bool {
+	lower := strings.ToLower(name)
 	for _, kw := range []string{
 		"官网", "剩余", "流量", "到期", "过期", "临时", "套餐", "重置",
 		"电报", "频道", "群", "工单", "充值", "订阅", "web", "http",
+		"过滤", "升级", "客户端", "提示", "通知", "公告", "维护",
+		"说明", "注意", "客服", "教程", "禁止", "更新",
+		"⚠️", "⚠", "‼️", "❗️", "📢",
 	} {
-		if strings.Contains(strings.ToLower(name), kw) {
+		if strings.Contains(lower, kw) {
 			return true
 		}
 	}

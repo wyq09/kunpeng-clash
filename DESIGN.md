@@ -58,7 +58,7 @@
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| mygo | v0.7.1 | 框架；`mygo dev` 开发、`mygo build` 产出 .app+DMG、`mygo generate` 产出 TS client |
+| mygo | v0.11.1 | 框架；`mygo dev` 开发、`mygo build` 产出 .app+DMG、`mygo generate` 产出 TS client |
 | mihomo | v1.19.33 | 以库嵌入：`constant.SetHomeDir` / `executor.ParseWithBytes` / `executor.ApplyConfig` / `hub/route.ReCreateServer` |
 | Go | 1.27.3（toolchain 自动） | 无 cgo |
 | 前端 | React 19 + Vite 7 + TS | 深色主题，无 UI 框架依赖 |
@@ -202,6 +202,7 @@ kunpeng-clash/
 - `GroupDelay` → GET /proxies/{group}/delay?url=…&timeout=…；`ProxyDelay` → GET /proxies/{name}/delay?…
   （url 默认 `http://www.gstatic.com/generate_204`，timeout 默认 5000）；
 - `Rules` → GET /rules。内核未运行返回错误 `"内核未运行"`（前端据此禁用交互）。
+- `SiteStats` / `ClearSiteStats` → 按主域名（`extractRootHost`）聚合累计访问流量（上传/下载/总大小）与总请求数（含代理/直连/拦截分布及最近访问时间），持久化到 `<dataDir>/site_stats.json`；内核未运行也可查询历史累计与清空。
 
 ### AppService 语义
 

@@ -1,5 +1,5 @@
 import { AgentService, AppService, CoreService, NodesService, ProfilesService, ProxyService, RulesService, events } from "./mygo";
-import type { AgentCall, AgentInfo, AgentTool, ConnectionsSnapshot, CoreStatus, DelayResult, LogEntry, Profile, RouteRule } from "./mygo";
+import type { AgentCall, AgentInfo, AgentTool, ConnectionsSnapshot, CoreStatus, DelayResult, LogEntry, Profile, RouteRule, SiteStat } from "./mygo";
 import { mockEngine } from "./mock";
 import { mockAgent } from "./mockAgent";
 import type { MihomoConnectionsPayload, MihomoProxy } from "./mock";
@@ -11,7 +11,7 @@ import type { MihomoConnectionsPayload, MihomoProxy } from "./mock";
  *   事件节奏与数据形态与真实 mihomo 保持一致。
  */
 
-export type { AgentCall, AgentInfo, AgentTool, ConnectionsSnapshot, CoreStatus, DelayResult, LogEntry, Profile, RouteRule };
+export type { AgentCall, AgentInfo, AgentTool, ConnectionsSnapshot, CoreStatus, DelayResult, LogEntry, Profile, RouteRule, SiteStat };
 export type { MihomoConnectionsPayload, MihomoProxy } from "./mock";
 
 export const isMock = (globalThis as { mygo?: unknown }).mygo === undefined;
@@ -228,6 +228,19 @@ export const api = {
   async closeAllConnections(): Promise<void> {
     if (isMock) return mockEngine.closeAllConnections();
     return ProxyService.closeAllConnections();
+  },
+
+  /** 按站点（主域名/IP）统计访问流量总大小与总请求数。 */
+  async siteStats(): Promise<SiteStat[]> {
+    if (isMock) return mockEngine.siteStats();
+    const list = await ProxyService.siteStats();
+    return Array.isArray(list) ? list : [];
+  },
+
+  /** 清空累计站点访问统计。 */
+  async clearSiteStats(): Promise<void> {
+    if (isMock) return mockEngine.clearSiteStats();
+    return ProxyService.clearSiteStats();
   },
 
   // ---- 订阅 ----

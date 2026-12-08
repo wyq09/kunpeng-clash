@@ -1,4 +1,4 @@
-// 生成应用图标 resources/icon.png（1024x1024）。
+// 生成应用图标 assets/icon.png（1024x1024）。
 //
 // 设计（参考 macOS 应用图标的克制风格）：
 //   - macOS 风格超椭圆（squircle）深色底板 #1a1d24（带极浅的纵向明度渐变）
@@ -7,7 +7,7 @@
 //   - 底部一条细蓝条 #4078dc（呼应 FlClash 主色）
 //
 // 渲染方式：4x 超采样 + 盒式降采样，保证边缘平滑无锯齿。
-// 用法：go run scripts/genicon.go [输出路径]（默认 resources/icon.png）
+// 用法：go run scripts/genicon.go [输出路径]（默认 assets/icon.png）
 package main
 
 import (
@@ -160,7 +160,7 @@ func stampDisc(img *image.RGBA, x, y, r float64, c color.RGBA) {
 }
 
 func main() {
-	out := "resources/icon.png"
+	out := "assets/icon.png"
 	if len(os.Args) > 1 {
 		out = os.Args[1]
 	}

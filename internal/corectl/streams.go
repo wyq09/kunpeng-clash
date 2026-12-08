@@ -64,8 +64,18 @@ func (c *Controller) streamURL(path string) string {
 	return "http://" + c.opt.ControllerAddr + path
 }
 
-// openStream 发起长连接 GET（不读超时），失败返回错误。
+// openStream 发起长连接 GET（无 body 总超时，由 ctx 取消控制），失败返回错误。
 func (c *Controller) openStream(ctx context.Context, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.streamURL(path), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.opt.Secret)
+	return c.streamClient.Do(req)
+}
+
+// openShort 发起短请求 GET（受 client 超时与 ctx 约束，供 /connections 与 /version 用）。
+func (c *Controller) openShort(ctx context.Context, path string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.streamURL(path), nil)
 	if err != nil {
 		return nil, err
@@ -185,8 +195,10 @@ func (c *Controller) pollConnections(ctx context.Context) {
 	defer tick.Stop()
 	for ctx.Err() == nil {
 		<-tick.C
-		resp, err := c.openStream(ctx, "/connections")
+		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		resp, err := c.openShort(reqCtx, "/connections")
 		if err != nil {
+			cancel()
 			if ctx.Err() != nil {
 				return
 			}
@@ -194,6 +206,7 @@ func (c *Controller) pollConnections(ctx context.Context) {
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		_ = resp.Body.Close()
+		cancel()
 		if err != nil || resp.StatusCode != http.StatusOK {
 			continue
 		}
@@ -207,9 +220,11 @@ func (c *Controller) pollConnections(ctx context.Context) {
 	}
 }
 
-// versionOK 探测 external-controller 是否存活。
+// versionOK 探测 external-controller 是否存活（4s 超时，防看门狗阻塞）。
 func (c *Controller) versionOK() error {
-	resp, err := c.openStream(context.Background(), "/version")
+	reqCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	resp, err := c.openShort(reqCtx, "/version")
 	if err != nil {
 		return err
 	}

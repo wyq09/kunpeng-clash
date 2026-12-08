@@ -6,6 +6,7 @@ package sysproxy
 
 import (
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 )
@@ -13,7 +14,8 @@ import (
 // DefaultBypass 系统代理默认排除域名（DESIGN.md §8，参考 FlClash）。
 var DefaultBypass = []string{
 	"127.0.0.1", "localhost", "192.168.0.0/16", "10.0.0.0/8",
-	"172.16.0.0/12", "*.local", "*.cn", "*.msftconnecttest.com", "*.msftncsi.com",
+	"172.16.0.0/12", "100.64.0.0/10", "::1", "fe80::/10", "fc00::/7",
+	"*.local", "*.cn", "*.msftconnecttest.com", "*.msftncsi.com",
 }
 
 // run 执行 networksetup 子命令，返回合并 stderr 的错误。
@@ -47,6 +49,8 @@ func Services() ([]string, error) {
 }
 
 // Enable 对每个网络服务写入代理（HTTP/HTTPS/SOCKS + 排除域名）。
+// 若个别虚拟/VPN 服务（如 Tailscale/LinsocIKEv1）写入失败而其他活动服务成功，
+// 仅记警告不中断整体开启；仅当全部服务均失败时返回错误。
 func Enable(port int, bypass []string) error {
 	if port <= 0 {
 		return fmt.Errorf("sysproxy: 端口非法: %d", port)
@@ -59,6 +63,7 @@ func Enable(port int, bypass []string) error {
 		return err
 	}
 	var firstErr error
+	succeeded := 0
 	for _, svc := range svcs {
 		steps := [][]string{
 			{"-setwebproxy", svc, "127.0.0.1", fmt.Sprint(port)},
@@ -67,11 +72,24 @@ func Enable(port int, bypass []string) error {
 			{"-setproxybypassdomains", svc},
 		}
 		steps[3] = append(steps[3], bypass...)
-		for _, step := range steps {
-			if _, err := run(step...); err != nil && firstErr == nil {
-				firstErr = err
+		var svcErr error
+		for i, step := range steps {
+			if _, err := run(step...); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				if i < 3 && svcErr == nil {
+					svcErr = err
+				}
+				log.Printf("[kunpeng][sysproxy] 设置服务 %q 失败（已忽略，继续其他服务）: %v", svc, err)
 			}
 		}
+		if svcErr == nil {
+			succeeded++
+		}
+	}
+	if succeeded > 0 {
+		return nil
 	}
 	return firstErr
 }
@@ -87,16 +105,30 @@ func Disable() error {
 		return err
 	}
 	var firstErr error
+	succeeded := 0
 	for _, svc := range svcs {
+		var svcErr error
 		for _, step := range [][]string{
 			{"-setwebproxystate", svc, "off"},
 			{"-setsecurewebproxystate", svc, "off"},
 			{"-setsocksfirewallproxystate", svc, "off"},
 		} {
-			if _, err := run(step...); err != nil && firstErr == nil {
-				firstErr = err
+			if _, err := run(step...); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				if svcErr == nil {
+					svcErr = err
+				}
+				log.Printf("[kunpeng][sysproxy] 关闭服务 %q 代理失败（已忽略，继续其他服务）: %v", svc, err)
 			}
 		}
+		if svcErr == nil {
+			succeeded++
+		}
+	}
+	if succeeded > 0 {
+		return nil
 	}
 	return firstErr
 }

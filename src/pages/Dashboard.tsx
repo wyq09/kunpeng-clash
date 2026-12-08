@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, AUTO_GROUP, MAIN_GROUP, delayTestURL, latestDelay } from "../api";
-import type { CoreStatus, MihomoConnectionsPayload, MihomoProxy } from "../api";
+import type { CoreStatus, MihomoProxy, SiteStat } from "../api";
+import { useConnectionsStream } from "../connectionsStream";
+import type { EnrichedConnection } from "../connectionsStream";
+import type { ConnectionsViewMode } from "./Connections";
 import { formatBytes, formatRate } from "../format";
 import { Sparkline, Switch, Segmented, useTweened } from "../components/ui";
+import TrafficFlow from "../components/TrafficFlow";
 import {
   IconCheckCircle,
   IconClock,
@@ -55,11 +59,13 @@ function isRetryingMessage(msg: string): boolean {
 export default function Dashboard({
   status,
   goProxies,
+  goConnections,
   smartMode,
   onSmartModeChange,
 }: {
   status: CoreStatus;
   goProxies: (group?: string) => void;
+  goConnections: (view?: ConnectionsViewMode) => void;
   smartMode: boolean;
   onSmartModeChange: (on: boolean) => void;
 }) {
@@ -249,16 +255,37 @@ export default function Dashboard({
     }
   };
 
-  // ---- 实时连接摘要 ----
-  const [conns, setConns] = useState<MihomoConnectionsPayload>({ connections: [] });
-  useEffect(() => {
-    const un = api.onConnections((snap) => {
-      setConns(api.parseConnections(snap));
-    });
-    return un;
-  }, []);
+  // ---- 实时连接流向与摘要 ----
+  const [connView, setConnView] = useState<"flow" | "list" | "sites">("flow");
+  const connStream = useConnectionsStream(table);
+  const [topSites, setTopSites] = useState<SiteStat[]>([]);
 
-  const connRows = useMemo(() => (conns.connections ?? []).slice(0, 6), [conns]);
+  useEffect(() => {
+    if (connView !== "sites") return;
+    let alive = true;
+    const loadSites = async () => {
+      try {
+        const list = await api.siteStats();
+        if (alive) setTopSites(list.slice(0, 6));
+      } catch {
+        /* 静默 */
+      }
+    };
+    loadSites();
+    const t = setInterval(loadSites, 3000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [connView]);
+
+  const connRows = useMemo(
+    () =>
+      [...connStream.connections]
+        .sort((a, b) => b.rateTotal - a.rateTotal || b.download + b.upload - (a.download + a.upload))
+        .slice(0, 6),
+    [connStream.connections],
+  );
 
   // ---- 人话状态行 ----
   const retrying = !status.running && isRetryingMessage(status.message);
@@ -493,51 +520,118 @@ export default function Dashboard({
           </div>
         </div>
 
-        {/* 实时连接摘要 */}
+        {/* 实时连接流向 / 摘要 */}
         <div className="card dash-conn">
           <div className="card-title-row" style={{ marginBottom: 12 }}>
             <span className="pill blue" style={{ fontSize: 13, padding: "5px 14px" }}>
               <IconConnections size={14} />
-              {(conns.connections ?? []).length} 实时连接
+              {connStream.connections.length} 实时连接
             </span>
+            <div className="spacer" />
+            <div className="flow-view-tabs compact">
+              <Segmented
+                options={[
+                  { value: "flow", label: "流向" },
+                  { value: "list", label: "列表" },
+                  { value: "sites", label: "站点" },
+                ]}
+                value={connView}
+                onChange={setConnView}
+              />
+            </div>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => goConnections(connView === "sites" ? "sites" : undefined)}
+            >
+              {connView === "sites" ? "全部统计 →" : "全部连接 →"}
+            </button>
           </div>
-          <div style={{ overflow: "hidden" }}>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th style={{ width: "18%" }}>来源</th>
-                  <th style={{ width: "34%" }}>目标</th>
-                  <th style={{ width: "22%" }}>出口</th>
-                  <th className="num">下载</th>
-                  <th className="num">上传</th>
-                </tr>
-              </thead>
-              <tbody>
-                {connRows.length === 0 && (
+
+          {connView === "flow" ? (
+            <TrafficFlow connections={connStream.connections} running={status.running} compact />
+          ) : connView === "sites" ? (
+            <div style={{ overflow: "hidden" }}>
+              <table className="table">
+                <thead>
                   <tr>
-                    <td colSpan={5} className="dim" style={{ textAlign: "center", padding: "18px 0" }}>
-                      {status.running ? "暂无连接" : "未连接"}
-                    </td>
+                    <th style={{ width: "44%" }}>站点</th>
+                    <th style={{ width: "16%" }}>路由</th>
+                    <th className="num" style={{ width: "18%" }}>
+                      请求数
+                    </th>
+                    <th className="num" style={{ width: "22%" }}>
+                      总流量
+                    </th>
                   </tr>
-                )}
-                {connRows.map((c) => (
-                  <tr key={c.id}>
-                    <td className="dim">{c.metadata.process || c.metadata.sourceIP || "—"}</td>
-                    <td title={targetOf(c)}>
-                      {targetOf(c)}
-                    </td>
-                    <td>
-                      <span className="pill" style={{ maxWidth: "100%" }}>
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{exitOf(c)}</span>
-                      </span>
-                    </td>
-                    <td className="num">{formatBytes(c.download)}</td>
-                    <td className="num">{formatBytes(c.upload)}</td>
+                </thead>
+                <tbody>
+                  {topSites.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="dim" style={{ textAlign: "center", padding: "18px 0" }}>
+                        {status.running ? "暂无访问统计" : "未连接"}
+                      </td>
+                    </tr>
+                  )}
+                  {topSites.map((s) => {
+                    const isDirect = s.directRequests > 0 && s.proxyRequests === 0 && s.rejectRequests === 0;
+                    const isMixed = s.directRequests > 0 && s.proxyRequests > 0;
+                    return (
+                      <tr key={s.site}>
+                        <td title={s.site}>{s.site}</td>
+                        <td>
+                          <span className={`pill ${isDirect ? "green" : ""}`}>
+                            {isMixed ? "混合" : isDirect ? "直连" : "代理"}
+                          </span>
+                        </td>
+                        <td className="num">{s.requests.toLocaleString()}</td>
+                        <td className="num">{formatBytes(s.total)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div style={{ overflow: "hidden" }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th style={{ width: "18%" }}>来源</th>
+                    <th style={{ width: "34%" }}>目标</th>
+                    <th style={{ width: "22%" }}>出口</th>
+                    <th className="num">下载</th>
+                    <th className="num">上传</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {connRows.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="dim" style={{ textAlign: "center", padding: "18px 0" }}>
+                        {status.running ? "暂无连接" : "未连接"}
+                      </td>
+                    </tr>
+                  )}
+                  {connRows.map((c) => (
+                    <tr key={c.id}>
+                      <td className="dim">{c.sourceLabel}</td>
+                      <td title={targetOf(c)}>{targetOf(c)}</td>
+                      <td>
+                        <span
+                          className={`pill ${c.routeKind === "direct" ? "green" : c.routeKind === "reject" ? "red" : ""}`}
+                          style={{ maxWidth: "100%" }}
+                        >
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{c.exitName}</span>
+                        </span>
+                      </td>
+                      <td className="num">{formatBytes(c.download)}</td>
+                      <td className="num">{formatBytes(c.upload)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* 节点分组 */}
@@ -571,17 +665,11 @@ export default function Dashboard({
   );
 }
 
-function targetOf(c: MihomoConnectionsPayload["connections"] extends (infer T)[] | undefined ? T : never): string {
+function targetOf(c: EnrichedConnection): string {
   const host = c.metadata.host;
   const port = c.metadata.destinationPort;
   if (host) return `${host}:${port}`;
   return `${c.metadata.destinationIP || "?"}:${port}`;
-}
-
-function exitOf(c: { chains: string[] }): string {
-  if (c.chains.length === 0) return "—";
-  const last = c.chains[c.chains.length - 1];
-  return last === "DIRECT" ? "DIRECT" : last;
 }
 
 function formatDurationText(totalSeconds: number): string {

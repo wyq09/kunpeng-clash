@@ -133,6 +133,7 @@ type App struct {
 	lastTraffic Traffic
 	lastMemory  MemoryInfo
 	lastConns   map[string]any
+	siteStats   *siteStatsTracker // 按主域名统计访问流量与请求数
 }
 
 // DataDir 返回应用数据目录。
